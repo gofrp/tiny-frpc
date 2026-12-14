@@ -52,7 +52,10 @@ func (c *ProxyBaseConfig) GetBaseConfig() *ProxyBaseConfig {
 }
 
 func (c *ProxyBaseConfig) Complete(namePrefix string) {
-	c.Name = util.Ternary(namePrefix == "", "", namePrefix+".") + c.Name
+	// 仅在名称非空时加前缀，避免空名称被填充后绕过校验
+	if c.Name != "" && namePrefix != "" {
+		c.Name = namePrefix + "." + c.Name
+	}
 	c.LocalIP = util.EmptyOr(c.LocalIP, "127.0.0.1")
 }
 
@@ -299,15 +302,20 @@ type NewProxy struct {
 	// tcpmux
 	Multiplexer string `flag:"mux"`
 
-	// TODO deprecated ?
-	Metas           map[string]string `flag:"metas"`
-	Headers         map[string]string `flag:"headers"`
-	RouteByHTTPUser string
+	// routeByHTTPUser 对应 frp ssh 隧道的 --route-by-http-user 参数
+	RouteByHTTPUser string `flag:"route-by-http-user"`
+
+	// SSH 隧道命令行暂不支持 metas/headers，保留字段仅用于解析告警
+	Metas   map[string]string
+	Headers map[string]string
 }
 
 func validateProxyBaseConfigForClient(c *ProxyBaseConfig) error {
 	if c.Name == "" {
 		return errors.New("name should not be empty")
+	}
+	if c.LocalPort <= 0 || c.LocalPort > 65535 {
+		return fmt.Errorf("localPort: port number %d must be in the range 1..65535", c.LocalPort)
 	}
 
 	return nil
@@ -342,7 +350,8 @@ func ValidateProxyConfigurerForClient(c ProxyConfigurer) error {
 }
 
 func validateTCPProxyConfigForClient(c *TCPProxyConfig) error {
-	return nil
+	// remotePort 允许为 0（由 frps 随机分配），但不能超出合法端口范围
+	return ValidatePort(c.RemotePort, "remotePort")
 }
 
 func validateTCPMuxProxyConfigForClient(c *TCPMuxProxyConfig) error {

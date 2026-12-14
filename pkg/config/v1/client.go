@@ -15,6 +15,7 @@
 package v1
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,8 +69,8 @@ type AuthClientConfig struct {
 }
 
 func (c *AuthClientConfig) Complete() {
-	// only support token
-	c.Method = "token"
+	// 仅在未配置时默认使用 token，避免静默覆盖不支持的鉴权方式
+	c.Method = util.EmptyOr(c.Method, AuthMethodToken)
 }
 
 // Contains returns true if an element is present in a collection.
@@ -89,8 +90,12 @@ func ValidateClientCommonConfig(c *ClientCommonConfig) (Warning, error) {
 		errs     error
 	)
 
+	if c.ServerPort <= 0 || c.ServerPort > 65535 {
+		errs = AppendError(errs, fmt.Errorf("serverPort: port number %d must be in the range 1..65535", c.ServerPort))
+	}
+
 	if !Contains(SupportedAuthMethods, c.Auth.Method) {
-		errs = AppendError(errs, fmt.Errorf("invalid auth method, optional values are %v", SupportedAuthMethods))
+		errs = AppendError(errs, fmt.Errorf("invalid auth method: %s, optional values are %v", c.Auth.Method, SupportedAuthMethods))
 	}
 
 	for _, f := range c.IncludeConfigFiles {
@@ -116,16 +121,20 @@ func ValidateAllClientConfig(c *ClientCommonConfig, proxyCfgs []ProxyConfigurer,
 		}
 	}
 
+	// SSH 隧道模式暂不支持 visitor，显式报错避免静默忽略
+	if len(visitorCfgs) > 0 {
+		return warnings, errors.New("visitors are not supported in ssh tunnel mode")
+	}
+
+	if len(proxyCfgs) == 0 {
+		return warnings, errors.New("no proxies configured")
+	}
+
 	for _, c := range proxyCfgs {
 		if err := ValidateProxyConfigurerForClient(c); err != nil {
 			return warnings, fmt.Errorf("proxy %s: %v", c.GetBaseConfig().Name, err)
 		}
 	}
 
-	for _, c := range visitorCfgs {
-		if err := ValidateVisitorConfigurer(c); err != nil {
-			return warnings, fmt.Errorf("visitor %s: %v", c.GetBaseConfig().Name, err)
-		}
-	}
 	return warnings, nil
 }

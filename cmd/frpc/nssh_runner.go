@@ -19,11 +19,17 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/gofrp/tiny-frpc/pkg/config"
 	v1 "github.com/gofrp/tiny-frpc/pkg/config/v1"
 	"github.com/gofrp/tiny-frpc/pkg/nssh"
+	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
@@ -53,33 +59,73 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 		wg: new(sync.WaitGroup),
 		mu: &sync.RWMutex{},
 
-		cws:        make(map[int]*nssh.CmdWrapper, 0),
+		cws:        make(map[int]*nssh.CmdWrapper),
 		ctx:        ctx,
 		cancelFunc: cancelFunc,
 	}, nil
 }
 
 func (nr *NativeSSHRun) Run() error {
-	cmdParams := config.ParseFRPCConfigToSSHCmd(nr.commonCfg, nr.pxyCfg, nr.vCfg)
+	cmdParams, err := config.ParseFRPCConfigToSSHArgs(nr.commonCfg, nr.pxyCfg, nr.vCfg)
+	if err != nil {
+		return err
+	}
+	if len(cmdParams) == 0 {
+		return errors.New("no proxies to run")
+	}
+
+	// 启动前检查系统 ssh 是否存在，避免缺失二进制时无意义空转重试
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return fmt.Errorf("ssh binary not found: %w", err)
+	}
 
 	log.Infof("proxy total len: %v", len(cmdParams))
 
-	for i, cmd := range cmdParams {
+	for i, param := range cmdParams {
 		nr.wg.Add(1)
 
-		go func(cmd string, idx int) {
+		go func(param config.NativeSSHParam, idx int) {
 			defer nr.wg.Done()
 
-			log.Infof("start to run: %v", cmd)
+			maskedCmd := strings.TrimSpace(param.Name + " " + strings.Join(util.MaskSensitiveArgs(param.Args), " "))
+			backoff := util.NewBackoff(util.DefaultBackoffInitial, util.DefaultBackoffMax)
 
-			cmdWrapper := nssh.NewCmdWrapper(nr.ctx, cmd)
+			// 断线指数退避重连，收到关闭上下文信号后立即退出
+			for nr.ctx.Err() == nil {
+				startTime := time.Now()
+				log.Infof("start to run: %v", maskedCmd)
 
-			nr.mu.Lock()
-			nr.cws[idx] = cmdWrapper
-			nr.mu.Unlock()
+				cmdWrapper := nssh.NewCmdWrapperWithArgs(nr.ctx, param.Name, param.Args)
 
-			cmdWrapper.ExecuteCommand(nr.ctx)
-		}(cmd, i)
+				nr.mu.Lock()
+				if nr.ctx.Err() != nil {
+					nr.mu.Unlock()
+					return
+				}
+				nr.cws[idx] = cmdWrapper
+				nr.mu.Unlock()
+
+				err := cmdWrapper.ExecuteCommand(nr.ctx)
+
+				nr.mu.Lock()
+				delete(nr.cws, idx)
+				nr.mu.Unlock()
+
+				if nr.ctx.Err() != nil {
+					return
+				}
+
+				if time.Since(startTime) >= util.DefaultBackoffResetDuration {
+					backoff.Reset()
+				}
+				wait := backoff.Next()
+				log.Errorf("cmd: %v exited with error: %v, retry after: %v", maskedCmd, err, wait)
+
+				if !util.SleepWithContext(nr.ctx, wait) {
+					return
+				}
+			}
+		}(param, i)
 	}
 
 	nr.wg.Wait()
@@ -90,7 +136,8 @@ func (nr *NativeSSHRun) Run() error {
 }
 
 func (nr *NativeSSHRun) Close() error {
-	nr.cancelFunc() // Ensure all goroutines are signaled to stop
+	// 先取消上下文阻止后续启动或重连，再终止活跃子进程
+	nr.cancelFunc()
 
 	nr.mu.Lock()
 	defer nr.mu.Unlock()

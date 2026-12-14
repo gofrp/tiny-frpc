@@ -31,35 +31,40 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Errorf("tiny-frpc exit with error: %v", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfgFilePath, showVersion := parseArgs()
 
 	if showVersion {
 		fmt.Println(version.Full())
-		return
+		return nil
 	}
 
 	cfg, proxyCfgs, visitorCfgs, err := loadConfig(cfgFilePath)
 	if err != nil {
-		log.Errorf("load frpc config error: %v", err)
-		return
+		return fmt.Errorf("load frpc config error: %w", err)
 	}
 
 	runner, err := NewRunner(cfg, proxyCfgs, visitorCfgs)
 	if err != nil {
-		log.Errorf("new runner error: %v", err)
-		return
+		return fmt.Errorf("new runner error: %w", err)
 	}
 
 	setupSignalHandler(runner)
 
 	err = runner.Run()
 	if err != nil {
-		log.Errorf("run error: %v", err)
-		return
+		return fmt.Errorf("run error: %w", err)
 	}
 
 	time.Sleep(time.Millisecond * 10)
 	log.Infof("process exit...")
+	return nil
 }
 
 func parseArgs() (cfgFilePath string, showVersion bool) {
@@ -80,7 +85,7 @@ func loadConfig(cfgFilePath string) (*v1.ClientCommonConfig, []v1.ProxyConfigure
 		return nil, nil, nil, fmt.Errorf("validate frpc config error: %v", err)
 	}
 
-	log.Infof("common cfg: %v, proxy cfg: %v, visitor cfg: %v", util.JSONEncode(cfg), util.JSONEncode(proxyCfgs), util.JSONEncode(visitorCfgs))
+	log.Infof("common cfg: %v, proxy cfg: %v, visitor cfg: %v", util.JSONEncodeMasked(cfg), util.JSONEncodeMasked(proxyCfgs), util.JSONEncodeMasked(visitorCfgs))
 	return cfg, proxyCfgs, visitorCfgs, nil
 }
 
@@ -89,7 +94,9 @@ func setupSignalHandler(run model.Runner) {
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		v := <-ch
+		// 收到首个退出信号后恢复默认处理，避免二次 Ctrl+C 被丢弃无法强退
+		signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 		log.Infof("get signal term: %v, gracefully shutdown", v)
-		run.Close()
+		_ = run.Close()
 	}()
 }

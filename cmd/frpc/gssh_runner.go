@@ -18,11 +18,16 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/gofrp/tiny-frpc/pkg/config"
 	v1 "github.com/gofrp/tiny-frpc/pkg/config/v1"
 	"github.com/gofrp/tiny-frpc/pkg/gssh"
+	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
@@ -34,11 +39,15 @@ type GoSSHRun struct {
 	wg *sync.WaitGroup
 	mu *sync.RWMutex
 
-	tcs map[int]*gssh.TunnelClient
+	tcs        map[int]*gssh.TunnelClient
+	ctx        context.Context
+	cancelFunc context.CancelFunc
 }
 
 func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vCfg []v1.VisitorConfigurer) (*GoSSHRun, error) {
 	log.Infof("init go ssh runner")
+
+	ctx, cancelFunc := context.WithCancel(context.Background())
 
 	return &GoSSHRun{
 		commonCfg: commonCfg,
@@ -48,44 +57,79 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 		wg: new(sync.WaitGroup),
 		mu: &sync.RWMutex{},
 
-		tcs: make(map[int]*gssh.TunnelClient, 0),
+		tcs:        make(map[int]*gssh.TunnelClient),
+		ctx:        ctx,
+		cancelFunc: cancelFunc,
 	}, nil
 }
 
 func (gr *GoSSHRun) Run() error {
-	params := config.ParseFRPCConfigToGoSSHParam(gr.commonCfg, gr.pxyCfg, gr.vCfg)
+	params, err := config.ParseFRPCConfigToGoSSHParam(gr.commonCfg, gr.pxyCfg, gr.vCfg)
+	if err != nil {
+		return err
+	}
+	if len(params) == 0 {
+		return errors.New("no proxies to run")
+	}
 
 	log.Infof("proxy total len: %v", len(params))
+
+	// 启动前先初始化客户端，私钥缺失等本地致命错误直接快速失败
+	clients := make([]*gssh.TunnelClient, len(params))
+	for i, cmd := range params {
+		tc, err := gssh.NewTunnelClient(cmd.LocalAddr, cmd.ServerAddr, cmd.SSHExtraCmd)
+		if err != nil {
+			return fmt.Errorf("new ssh tunnel client error: %w", err)
+		}
+		clients[i] = tc
+	}
+
+	// 持锁校验 ctx 状态并注册客户端，避免与 Close 并发竞争导致无法退出
+	gr.mu.Lock()
+	if gr.ctx.Err() != nil {
+		gr.mu.Unlock()
+		return nil
+	}
+	for i, tc := range clients {
+		gr.tcs[i] = tc
+	}
+	gr.mu.Unlock()
 
 	for i, cmd := range params {
 		gr.wg.Add(1)
 
-		go func(cmd config.GoSSHParam, idx int) {
+		go func(cmd config.GoSSHParam, tc *gssh.TunnelClient, idx int) {
 			defer gr.wg.Done()
-
-			log.Infof("start to run: %v", cmd)
-
-			tc, err := gssh.NewTunnelClient(cmd.LocalAddr, cmd.ServerAddr, cmd.SSHExtraCmd)
-			if err != nil {
-				log.Errorf("new ssh tunnel client error: %v", err)
-				return
-			}
-
-			gr.mu.Lock()
-			gr.tcs[idx] = tc
-			gr.mu.Unlock()
-
-			err = tc.Start()
-			if err != nil {
-				log.Errorf("cmd: %v run error: %v", cmd, err)
-
+			defer func() {
 				gr.mu.Lock()
 				delete(gr.tcs, idx)
 				gr.mu.Unlock()
+			}()
 
-				return
+			maskedCmd := util.MaskSensitiveCmd(cmd.SSHExtraCmd)
+			backoff := util.NewBackoff(util.DefaultBackoffInitial, util.DefaultBackoffMax)
+
+			// 断线指数退避重连，收到关闭上下文信号后立即退出
+			for gr.ctx.Err() == nil {
+				startTime := time.Now()
+				log.Infof("start to run local: %v, server: %v, cmd: %v", cmd.LocalAddr, cmd.ServerAddr, maskedCmd)
+
+				err := tc.StartContext(gr.ctx)
+				if gr.ctx.Err() != nil {
+					return
+				}
+
+				if time.Since(startTime) >= util.DefaultBackoffResetDuration {
+					backoff.Reset()
+				}
+				wait := backoff.Next()
+				log.Errorf("cmd: %v run error: %v, retry after: %v", maskedCmd, err, wait)
+
+				if !util.SleepWithContext(gr.ctx, wait) {
+					return
+				}
 			}
-		}(cmd, i)
+		}(cmd, clients[i], i)
 	}
 
 	gr.wg.Wait()
@@ -95,6 +139,9 @@ func (gr *GoSSHRun) Run() error {
 }
 
 func (gr *GoSSHRun) Close() error {
+	// 先取消上下文阻止后续启动或重连，再关闭所有活跃隧道
+	gr.cancelFunc()
+
 	gr.mu.Lock()
 	defer gr.mu.Unlock()
 

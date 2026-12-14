@@ -15,9 +15,11 @@
 package util
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestJSONEncode(t *testing.T) {
@@ -185,5 +187,111 @@ func TestTernary(t *testing.T) {
 				t.Errorf("Ternary() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestJSONEncodeMasked(t *testing.T) {
+	input := map[string]interface{}{
+		"serverAddr": "127.0.0.1",
+		"serverPort": 2200,
+		"auth": map[string]interface{}{
+			"method": "token",
+			"token":  "super-secret-token",
+		},
+		"proxies": []map[string]interface{}{
+			{
+				"name":         "web",
+				"httpPassword": "my-password",
+				"secretKey":    "stcp-secret",
+			},
+			{
+				"name":      "empty-secret",
+				"secretKey": "",
+			},
+		},
+	}
+
+	got := JSONEncodeMasked(input)
+	if strings.Contains(got, "super-secret-token") || strings.Contains(got, "my-password") || strings.Contains(got, "stcp-secret") {
+		t.Fatalf("JSONEncodeMasked() leaked secret: %s", got)
+	}
+	if !strings.Contains(got, `"token":"***"`) || !strings.Contains(got, `"httpPassword":"***"`) || !strings.Contains(got, `"secretKey":"***"`) {
+		t.Fatalf("JSONEncodeMasked() did not mask sensitive keys: %s", got)
+	}
+	if !strings.Contains(got, `"secretKey":""`) {
+		t.Fatalf("JSONEncodeMasked() should keep empty secret unchanged: %s", got)
+	}
+}
+
+func TestMaskSensitiveCmd(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "plain token and http-pwd",
+			in:   "http --proxy-name web --http-user admin --http-pwd pass123 --token tok456",
+			want: "http --proxy-name web --http-user admin --http-pwd *** --token ***",
+		},
+		{
+			name: "quoted token with spaces and escaped quote",
+			in:   `tcp --proxy-name 'my ssh' --token 'my secret'\''123' --user alice`,
+			want: `tcp --proxy-name 'my ssh' --token *** --user alice`,
+		},
+		{
+			name: "inline equals syntax",
+			in:   "stcp --proxy-name sec --sk=secret_key --token=tok123",
+			want: "stcp --proxy-name sec --sk=*** --token=***",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MaskSensitiveCmd(tt.in); got != tt.want {
+				t.Errorf("MaskSensitiveCmd() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMaskSensitiveArgs(t *testing.T) {
+	args := []string{
+		"-p", "2200",
+		"v0@127.0.0.1",
+		"tcp --proxy-name ssh --token 'a b'",
+	}
+	got := MaskSensitiveArgs(args)
+	if args[3] != "tcp --proxy-name ssh --token 'a b'" {
+		t.Fatalf("MaskSensitiveArgs() mutated original slice")
+	}
+	if got[3] != "tcp --proxy-name ssh --token ***" {
+		t.Fatalf("MaskSensitiveArgs() got %q, want masked token", got[3])
+	}
+}
+
+func TestBackoffAndSleepWithContext(t *testing.T) {
+	b := NewBackoff(100*time.Millisecond, 350*time.Millisecond)
+	want := []time.Duration{
+		100 * time.Millisecond,
+		200 * time.Millisecond,
+		350 * time.Millisecond,
+		350 * time.Millisecond,
+	}
+	for i, w := range want {
+		if got := b.Next(); got != w {
+			t.Fatalf("step %d: Next() = %v, want %v", i, got, w)
+		}
+	}
+
+	b.Reset()
+	if got := b.Next(); got != 100*time.Millisecond {
+		t.Fatalf("after Reset(), Next() = %v, want 100ms", got)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if SleepWithContext(ctx, time.Second) {
+		t.Fatalf("SleepWithContext() should return false when ctx is canceled")
 	}
 }

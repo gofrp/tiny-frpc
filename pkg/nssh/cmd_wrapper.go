@@ -17,11 +17,15 @@ package nssh
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
+	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
@@ -29,85 +33,113 @@ type CmdWrapper struct {
 	command string
 	cmd     *exec.Cmd
 
-	outputCh chan string
-	errCh    chan error
+	mu     sync.Mutex
+	closed bool
+	exited bool
+}
+
+// NewCmdWrapperWithArgs 使用参数切片构建子进程包装器，避免按空白拆词破坏含空格参数
+func NewCmdWrapperWithArgs(ctx context.Context, name string, args []string) *CmdWrapper {
+	if name == "" {
+		return &CmdWrapper{}
+	}
+	copiedArgs := append([]string(nil), args...)
+	display := strings.TrimSpace(name + " " + strings.Join(util.MaskSensitiveArgs(copiedArgs), " "))
+	return &CmdWrapper{
+		cmd:     exec.CommandContext(ctx, name, copiedArgs...),
+		command: display,
+	}
 }
 
 func NewCmdWrapper(ctx context.Context, command string) *CmdWrapper {
 	parts := strings.Fields(command)
-
-	wrapper := &CmdWrapper{
-		cmd:     exec.CommandContext(ctx, parts[0], parts[1:]...),
-		command: command,
-
-		outputCh: make(chan string),
-		errCh:    make(chan error, 1),
+	if len(parts) == 0 {
+		return &CmdWrapper{command: command}
 	}
-
-	return wrapper
+	return NewCmdWrapperWithArgs(ctx, parts[0], parts[1:])
 }
 
-func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) {
-	go func() {
-		for out := range cs.outputCh {
-			// do not use log, use standard print to better show output
-			fmt.Println(out)
-		}
-	}()
-
-	go func() {
-		for err := range cs.errCh {
-			log.Errorf("run cmd: [%v] get error: %v", cs.command, err)
-		}
-	}()
+// ExecuteCommand 启动子进程、实时输出 stdout/stderr 并在管道完全读取后再等待进程退出
+func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
+	if cs.cmd == nil {
+		return errors.New("empty command")
+	}
 
 	stdoutPipe, err := cs.cmd.StdoutPipe()
 	if err != nil {
-		errCh := make(chan error, 1)
-		errCh <- err
-		close(errCh)
-		return
+		return fmt.Errorf("create stdout pipe error: %w", err)
 	}
 
 	stderrPipe, err := cs.cmd.StderrPipe()
 	if err != nil {
-		errCh := make(chan error, 1)
-		errCh <- err
-		close(errCh)
-		return
+		return fmt.Errorf("create stderr pipe error: %w", err)
 	}
 
+	cs.mu.Lock()
+	if cs.closed || ctx.Err() != nil {
+		cs.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return context.Canceled
+	}
 	if err := cs.cmd.Start(); err != nil {
-		cs.errCh <- err
-		return
+		cs.mu.Unlock()
+		return err
 	}
+	cs.mu.Unlock()
 
-	stdoutReader := bufio.NewReader(stdoutPipe)
-	stderrReader := bufio.NewReader(stderrPipe)
+	var pipeWg sync.WaitGroup
+	pipeWg.Add(2)
+	go func() {
+		defer pipeWg.Done()
+		cs.readPipe(bufio.NewReader(stdoutPipe))
+	}()
+	go func() {
+		defer pipeWg.Done()
+		cs.readPipe(bufio.NewReader(stderrPipe))
+	}()
 
-	go cs.readPipe(stdoutReader, cs.outputCh)
-	go cs.readPipe(stderrReader, cs.outputCh)
+	// 必须先等待管道读完再调用 Wait，避免提前关闭管道导致竞争或日志截断
+	pipeWg.Wait()
 
-	if err := cs.cmd.Wait(); err != nil {
-		cs.errCh <- err
+	waitErr := cs.cmd.Wait()
+	cs.mu.Lock()
+	cs.exited = true
+	cs.mu.Unlock()
+
+	if waitErr != nil && ctx.Err() == nil {
+		log.Errorf("run cmd: [%v] get error: %v", cs.command, waitErr)
 	}
+	return waitErr
 }
 
-func (cs *CmdWrapper) readPipe(pipe *bufio.Reader, outputCh chan<- string) {
+func (cs *CmdWrapper) readPipe(pipe *bufio.Reader) {
 	for {
 		line, err := pipe.ReadString('\n')
-		if err != nil {
-			if err != io.EOF {
-				outputCh <- fmt.Sprintf("Error: %s", err)
-			}
-			break
+		if len(line) > 0 {
+			// 直接透传子进程原始输出，避免重复换行
+			fmt.Print(line)
 		}
-		outputCh <- line
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
+				log.Errorf("read cmd output error: %v", err)
+			}
+			return
+		}
 	}
 }
 
 func (cs *CmdWrapper) Close() {
-	if cs.cmd != nil && cs.cmd.Process != nil {
-		cs.cmd.Process.Kill()
+	cs.mu.Lock()
+	cs.closed = true
+	var proc *os.Process
+	if cs.cmd != nil && !cs.exited {
+		proc = cs.cmd.Process
+	}
+	cs.mu.Unlock()
+
+	if proc != nil {
+		_ = proc.Kill()
 	}
 }

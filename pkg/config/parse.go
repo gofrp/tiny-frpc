@@ -18,9 +18,12 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
+	"unicode"
 
 	v1 "github.com/gofrp/tiny-frpc/pkg/config/v1"
+	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
 type GoSSHParam struct {
@@ -29,29 +32,53 @@ type GoSSHParam struct {
 	SSHExtraCmd string
 }
 
+// NativeSSHParam 描述 native ssh 可执行命令及参数列表，避免按空白二次拆词破坏参数
+type NativeSSHParam struct {
+	Name string
+	Args []string
+}
+
 func ParseFRPCConfigToGoSSHParam(
 	cfg *v1.ClientCommonConfig,
 	proxyCfgs []v1.ProxyConfigurer,
 	visitorCfgs []v1.VisitorConfigurer,
-) (res []GoSSHParam) {
-	res = make([]GoSSHParam, 0)
+) ([]GoSSHParam, error) {
+	res := make([]GoSSHParam, 0, len(proxyCfgs))
 
 	for _, pv := range proxyCfgs {
 		switch pv.GetProxyType() {
 		case v1.ProxyTypeTCP, v1.ProxyTypeHTTP, v1.ProxyTypeHTTPS, v1.ProxyTypeTCPMUX, v1.ProxyTypeSTCP:
-
 			res = append(res, GoSSHParam{
-				LocalAddr:  pv.GetLocalServerAddr(),
-				ServerAddr: net.JoinHostPort(cfg.ServerAddr, fmt.Sprintf("%d", cfg.ServerPort)),
-
+				LocalAddr:   pv.GetLocalServerAddr(),
+				ServerAddr:  net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort)),
 				SSHExtraCmd: genSSHExtraCmd(*cfg, pv),
 			})
 		default:
-			panic("invalid proxy type: " + pv.GetProxyType())
+			return nil, fmt.Errorf("invalid proxy type: %s", pv.GetProxyType())
 		}
 	}
 
-	return
+	return res, nil
+}
+
+// ParseFRPCConfigToSSHArgs 将 frpc 配置解析为安全的 native ssh 参数切片
+func ParseFRPCConfigToSSHArgs(
+	cfg *v1.ClientCommonConfig,
+	proxyCfgs []v1.ProxyConfigurer,
+	visitorCfgs []v1.VisitorConfigurer,
+) ([]NativeSSHParam, error) {
+	res := make([]NativeSSHParam, 0, len(proxyCfgs))
+
+	for _, pv := range proxyCfgs {
+		switch pv.GetProxyType() {
+		case v1.ProxyTypeTCP, v1.ProxyTypeHTTP, v1.ProxyTypeHTTPS, v1.ProxyTypeTCPMUX, v1.ProxyTypeSTCP:
+			res = append(res, genSSHArgs(*cfg, pv))
+		default:
+			return nil, fmt.Errorf("invalid proxy type: %s", pv.GetProxyType())
+		}
+	}
+
+	return res, nil
 }
 
 // ParseFRPCConfigToSSHCmd parse standard frpc config to standard ssh commands
@@ -59,44 +86,45 @@ func ParseFRPCConfigToSSHCmd(
 	cfg *v1.ClientCommonConfig,
 	proxyCfgs []v1.ProxyConfigurer,
 	visitorCfgs []v1.VisitorConfigurer,
-) []string {
-	res := make([]string, 0)
-
-	for _, pv := range proxyCfgs {
-		switch pv.GetProxyType() {
-		case v1.ProxyTypeTCP, v1.ProxyTypeHTTP, v1.ProxyTypeHTTPS, v1.ProxyTypeTCPMUX, v1.ProxyTypeSTCP:
-			cmd := genFullSSHCmd(*cfg, pv)
-			res = append(res, cmd)
-		default:
-			panic("invalid proxy type: " + pv.GetProxyType())
-		}
+) ([]string, error) {
+	params, err := ParseFRPCConfigToSSHArgs(cfg, proxyCfgs, visitorCfgs)
+	if err != nil {
+		return nil, err
 	}
 
-	// visitorCfgs now is useless but reserved now
-
-	return res
+	res := make([]string, 0, len(params))
+	for _, p := range params {
+		res = append(res, strings.TrimSpace(p.Name+" "+strings.Join(p.Args, " ")))
+	}
+	return res, nil
 }
 
-// ssh raw cmd contains 5 parts
-// part1: "ssh v0@%v -p %v"
-// part2: "-R :80:%v"
-// part3: "{proxy type}"
-// part4: "{proxy related args}"
-// part5: "{auth and users args}"
-func genFullSSHCmd(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) string {
-	return strings.TrimSpace(fmt.Sprintf("%v %v %v %v %v", genDialedCmd(c), genReverseCmd(pc), genProxyTypeCmd(pc), genProxyCmd(pc), genAuthCmd(c)))
+func genSSHArgs(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) NativeSSHParam {
+	// 启用 OpenSSH 保活与转发失败立即退出，便于外层重连循环接管恢复
+	return NativeSSHParam{
+		Name: "ssh",
+		Args: []string{
+			"-o", "ServerAliveInterval=30",
+			"-o", "ServerAliveCountMax=3",
+			"-o", "ExitOnForwardFailure=yes",
+			"-p", strconv.Itoa(c.ServerPort),
+			"-R", fmt.Sprintf(":80:%s", pc.GetLocalServerAddr()),
+			fmt.Sprintf("v0@%s", c.ServerAddr),
+			genSSHExtraCmd(c, pc),
+		},
+	}
 }
 
 func genSSHExtraCmd(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) string {
-	return strings.TrimSpace(fmt.Sprintf("%v %v %v", genProxyTypeCmd(pc), genProxyCmd(pc), genAuthCmd(c)))
-}
-
-func genDialedCmd(c v1.ClientCommonConfig) string {
-	return fmt.Sprintf("ssh v0@%v -p %v", c.ServerAddr, c.ServerPort)
-}
-
-func genReverseCmd(pc v1.ProxyConfigurer) string {
-	return fmt.Sprintf("-R :80:%v", pc.GetLocalServerAddr())
+	parts := make([]string, 0, 3)
+	parts = append(parts, genProxyTypeCmd(pc))
+	if proxyCmd := genProxyCmd(pc); proxyCmd != "" {
+		parts = append(parts, proxyCmd)
+	}
+	if authCmd := genAuthCmd(c); authCmd != "" {
+		parts = append(parts, authCmd)
+	}
+	return strings.Join(parts, " ")
 }
 
 func genProxyTypeCmd(pc v1.ProxyConfigurer) string {
@@ -107,29 +135,58 @@ func genProxyCmd(pc v1.ProxyConfigurer) string {
 	np := v1.NewProxy{}
 	pc.MarshalToMsg(&np)
 
-	var cmd string
-
-	t := reflect.TypeOf(np)
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		value := reflect.ValueOf(np).Field(i)
-
-		if !value.IsZero() && field.Tag.Get("flag") != "" {
-			cmd += fmt.Sprintf("--%s %v ", field.Tag.Get("flag"), value)
-		}
+	if len(np.Metas) > 0 {
+		log.Warnf("proxy: %v, metadatas is not supported in ssh tunnel mode, ignored", np.ProxyName)
+	}
+	if len(np.Headers) > 0 {
+		log.Warnf("proxy: %v, requestHeaders is not supported in ssh tunnel mode, ignored", np.ProxyName)
 	}
 
-	return strings.TrimSpace(cmd)
+	args := make([]string, 0)
+	t := reflect.TypeOf(np)
+	v := reflect.ValueOf(np)
+	for i := 0; i < t.NumField(); i++ {
+		field := t.Field(i)
+		flagName := field.Tag.Get("flag")
+		if flagName == "" {
+			continue
+		}
+		value := v.Field(i)
+		if value.IsZero() {
+			continue
+		}
+		args = append(args, "--"+flagName, quoteSSHArg(fmt.Sprintf("%v", value.Interface())))
+	}
+
+	return strings.Join(args, " ")
 }
 
 func genAuthCmd(c v1.ClientCommonConfig) string {
-	res := ""
+	args := make([]string, 0, 4)
 
 	if c.User != "" {
-		res += fmt.Sprintf("--user %v ", c.User)
+		args = append(args, "--user", quoteSSHArg(c.User))
 	}
 	if c.Auth.Method != "" && c.Auth.Token != "" {
-		res += fmt.Sprintf("--token %v ", c.Auth.Token)
+		args = append(args, "--token", quoteSSHArg(c.Auth.Token))
 	}
-	return strings.TrimSpace(res)
+	return strings.Join(args, " ")
+}
+
+// quoteSSHArg 对含空白、引号、反斜杠或注释符的参数做 POSIX 单引号转义，保证对端 shlex 正确还原
+func quoteSSHArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	needQuote := false
+	for _, r := range s {
+		if unicode.IsSpace(r) || r == '\'' || r == '"' || r == '\\' || r == '#' {
+			needQuote = true
+			break
+		}
+	}
+	if !needQuote {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

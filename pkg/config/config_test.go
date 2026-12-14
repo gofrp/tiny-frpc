@@ -1,0 +1,127 @@
+// Copyright 2024 gofrp (https://github.com/gofrp)
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package config
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	v1 "github.com/gofrp/tiny-frpc/pkg/config/v1"
+)
+
+func TestRenderWithTemplateNoHTMLEscape(t *testing.T) {
+	raw := []byte(`auth.token = "{{ .Envs.TOKEN }}"`)
+	out, err := RenderWithTemplate(raw, &Values{
+		Envs: map[string]string{
+			"TOKEN": "a&b<c>d'e",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, `auth.token = "a&b<c>d'e"`, string(out))
+}
+
+func TestLoadConfigureInvalidTOMLReturnsError(t *testing.T) {
+	var cfg v1.ClientConfig
+	require.NotPanics(t, func() {
+		err := LoadConfigure([]byte("serverPort = [invalid toml"), &cfg, true)
+		require.Error(t, err)
+	})
+}
+
+func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
+	common := &v1.ClientCommonConfig{
+		User:       "alice",
+		ServerAddr: "::1",
+		ServerPort: 2200,
+		Auth: v1.AuthClientConfig{
+			Method: v1.AuthMethodToken,
+			Token:  "my secret & #1",
+		},
+	}
+
+	httpProxy := &v1.HTTPProxyConfig{
+		ProxyBaseConfig: v1.ProxyBaseConfig{
+			Name: "web 01",
+			Type: string(v1.ProxyTypeHTTP),
+			Metadatas: map[string]string{
+				"k": "v",
+			},
+			ProxyBackend: v1.ProxyBackend{
+				LocalIP:   "::1",
+				LocalPort: 8080,
+			},
+		},
+		DomainConfig: v1.DomainConfig{
+			CustomDomains: []string{"web.example.com"},
+		},
+		Locations:       []string{"/", "/api"},
+		RouteByHTTPUser: "user1",
+		RequestHeaders: v1.HeaderOperations{
+			Set: map[string]string{"X-Test": "1"},
+		},
+	}
+
+	sshParams, err := ParseFRPCConfigToSSHArgs(common, []v1.ProxyConfigurer{httpProxy}, nil)
+	require.NoError(t, err)
+	require.Len(t, sshParams, 1)
+	require.Equal(t, "ssh", sshParams[0].Name)
+	require.Contains(t, sshParams[0].Args, "ServerAliveInterval=30")
+	require.Contains(t, sshParams[0].Args, "ExitOnForwardFailure=yes")
+	require.Contains(t, sshParams[0].Args, ":80:[::1]:8080")
+	require.Contains(t, sshParams[0].Args, "v0@::1")
+
+	remoteCmd := sshParams[0].Args[len(sshParams[0].Args)-1]
+	require.Contains(t, remoteCmd, "--proxy-name 'web 01'")
+	require.Contains(t, remoteCmd, "--route-by-http-user user1")
+	require.Contains(t, remoteCmd, "--token 'my secret & #1'")
+	require.NotContains(t, remoteCmd, "--metas")
+	require.NotContains(t, remoteCmd, "--headers")
+	require.NotContains(t, remoteCmd, "map[")
+
+	goParams, err := ParseFRPCConfigToGoSSHParam(common, []v1.ProxyConfigurer{httpProxy}, nil)
+	require.NoError(t, err)
+	require.Len(t, goParams, 1)
+	require.Equal(t, "[::1]:8080", goParams[0].LocalAddr)
+	require.Equal(t, "[::1]:2200", goParams[0].ServerAddr)
+	require.Equal(t, remoteCmd, goParams[0].SSHExtraCmd)
+}
+
+type fakeUnsupportedProxy struct {
+	v1.ProxyBaseConfig
+}
+
+func (f *fakeUnsupportedProxy) MarshalToMsg(*v1.NewProxy) {}
+func (f *fakeUnsupportedProxy) GetLocalServerAddr() string {
+	return "127.0.0.1:80"
+}
+func (f *fakeUnsupportedProxy) GetProxyType() v1.ProxyType {
+	return v1.ProxyType("udp")
+}
+
+func TestParseFRPCConfigInvalidProxyTypeReturnsError(t *testing.T) {
+	common := &v1.ClientCommonConfig{ServerAddr: "127.0.0.1", ServerPort: 2200}
+	proxies := []v1.ProxyConfigurer{&fakeUnsupportedProxy{}}
+
+	require.NotPanics(t, func() {
+		_, err := ParseFRPCConfigToGoSSHParam(common, proxies, nil)
+		require.Error(t, err)
+	})
+
+	require.NotPanics(t, func() {
+		_, err := ParseFRPCConfigToSSHArgs(common, proxies, nil)
+		require.Error(t, err)
+	})
+}

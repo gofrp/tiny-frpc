@@ -65,11 +65,11 @@ func TestBufferPool(t *testing.T) {
 }
 
 func TestJoin(t *testing.T) {
-	c1 := &MockReadWriteCloser{Buffer: bytes.NewBuffer(make([]byte, 1024))}
-	c2 := &MockReadWriteCloser{Buffer: bytes.NewBuffer(make([]byte, 1024))}
+	c1 := &MockReadWriteCloser{r: bytes.NewBuffer(make([]byte, 1024)), w: &bytes.Buffer{}}
+	c2 := &MockReadWriteCloser{r: bytes.NewBuffer(make([]byte, 1024)), w: &bytes.Buffer{}}
 
 	inCount, outCount := Join(c1, c2)
-	if inCount == 0 || outCount == 0 {
+	if inCount != 1024 || outCount != 1024 {
 		t.Fatalf("Transfer failed, got inCount = %d, outCount = %d", inCount, outCount)
 	}
 
@@ -77,7 +77,16 @@ func TestJoin(t *testing.T) {
 }
 
 type MockReadWriteCloser struct {
-	*bytes.Buffer
+	r *bytes.Buffer
+	w *bytes.Buffer
+}
+
+func (m *MockReadWriteCloser) Read(p []byte) (int, error) {
+	return m.r.Read(p)
+}
+
+func (m *MockReadWriteCloser) Write(p []byte) (int, error) {
+	return m.w.Write(p)
 }
 
 func (m *MockReadWriteCloser) Close() error {
