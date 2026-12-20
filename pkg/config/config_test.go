@@ -15,6 +15,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -57,6 +59,7 @@ func TestLoadConfigureInvalidTOMLReturnsError(t *testing.T) {
 func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 	common := &v1.ClientCommonConfig{
 		User:       "alice",
+		ClientID:   "edge-01",
 		ServerAddr: "::1",
 		ServerPort: 2200,
 		Auth: v1.AuthClientConfig{
@@ -70,7 +73,8 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 			Name: "web-01",
 			Type: string(v1.ProxyTypeHTTP),
 			Metadatas: map[string]string{
-				"k": "v",
+				"z":   "last",
+				"env": "prod",
 			},
 			ProxyBackend: v1.ProxyBackend{
 				LocalIP:   "::1",
@@ -99,10 +103,11 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 
 	remoteCmd := sshParams[0].Args[len(sshParams[0].Args)-1]
 	require.Contains(t, remoteCmd, "--proxy-name web-01")
+	require.Contains(t, remoteCmd, "--metadatas env=prod,z=last")
+	require.Contains(t, remoteCmd, "--client-id edge-01")
 	require.Contains(t, remoteCmd, "--token abc#123&x")
 	require.NotContains(t, remoteCmd, "'abc#123&x'")
 	require.NotContains(t, remoteCmd, "--route-by-http-user")
-	require.NotContains(t, remoteCmd, "--metas")
 	require.NotContains(t, remoteCmd, "--headers")
 	require.NotContains(t, remoteCmd, "map[")
 
@@ -112,6 +117,61 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 	require.Equal(t, "[::1]:8080", goParams[0].LocalAddr)
 	require.Equal(t, "[::1]:2200", goParams[0].ServerAddr)
 	require.Equal(t, remoteCmd, goParams[0].SSHExtraCmd)
+}
+
+func TestParseFRPCConfigValidationEdgeCases(t *testing.T) {
+	t.Run("invalid metadata key/value rejected", func(t *testing.T) {
+		common := &v1.ClientCommonConfig{ServerAddr: "127.0.0.1", ServerPort: 2200}
+		p := &v1.TCPProxyConfig{
+			ProxyBaseConfig: v1.ProxyBaseConfig{
+				Name:         "ssh",
+				Type:         string(v1.ProxyTypeTCP),
+				Metadatas:    map[string]string{"bad=key": "v"},
+				ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 22},
+			},
+		}
+		_, err := ParseFRPCConfigToGoSSHParam(common, []v1.ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+
+		p.Metadatas = map[string]string{"k": "a,b"}
+		_, err = ParseFRPCConfigToGoSSHParam(common, []v1.ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("whitespace in clientID rejected", func(t *testing.T) {
+		common := &v1.ClientCommonConfig{ServerAddr: "127.0.0.1", ServerPort: 2200, ClientID: "bad id"}
+		p := &v1.TCPProxyConfig{
+			ProxyBaseConfig: v1.ProxyBaseConfig{
+				Name:         "ssh",
+				Type:         string(v1.ProxyTypeTCP),
+				ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 22},
+			},
+		}
+		_, err := ParseFRPCConfigToGoSSHParam(common, []v1.ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "clientID")
+	})
+
+	t.Run("ApplyKnownHosts prepends strict options and rejects invalid paths", func(t *testing.T) {
+		dir := t.TempDir()
+		khFile := filepath.Join(dir, "known hosts")
+		require.NoError(t, os.WriteFile(khFile, []byte(""), 0o600))
+
+		in := []NativeSSHParam{{Name: "ssh", Args: []string{"-p", "2200", "v0@127.0.0.1", "tcp"}}}
+		out, err := ApplyKnownHosts(in, khFile)
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", `UserKnownHostsFile="` + khFile + `"`,
+			"-p", "2200", "v0@127.0.0.1", "tcp",
+		}, out[0].Args)
+
+		_, err = ApplyKnownHosts(in, filepath.Join(dir, "missing"))
+		require.Error(t, err)
+
+		_, err = ApplyKnownHosts(in, dir)
+		require.Error(t, err)
+	})
 }
 
 func TestParseFRPCConfigRejectsWhitespaceInSSHArgs(t *testing.T) {

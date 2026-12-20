@@ -36,6 +36,7 @@ type GoSSHRun struct {
 	commonCfg *v1.ClientCommonConfig
 	pxyCfg    []v1.ProxyConfigurer
 	vCfg      []v1.VisitorConfigurer
+	sshOpts   SSHOptions
 
 	wg *sync.WaitGroup
 	mu *sync.RWMutex
@@ -45,7 +46,7 @@ type GoSSHRun struct {
 	cancelFunc context.CancelFunc
 }
 
-func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vCfg []v1.VisitorConfigurer) (*GoSSHRun, error) {
+func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vCfg []v1.VisitorConfigurer, sshOpts SSHOptions) (*GoSSHRun, error) {
 	log.Infof("init go ssh runner")
 
 	ctx, cancelFunc := context.WithCancel(context.Background())
@@ -54,6 +55,7 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 		commonCfg: commonCfg,
 		pxyCfg:    pxyCfg,
 		vCfg:      vCfg,
+		sshOpts:   sshOpts,
 
 		wg: new(sync.WaitGroup),
 		mu: &sync.RWMutex{},
@@ -73,12 +75,17 @@ func (gr *GoSSHRun) Run() error {
 		return errors.New("no proxies to run")
 	}
 
+	hostKeyCB, err := gssh.BuildHostKeyCallback(gr.sshOpts.HostKeyFingerprint, gr.sshOpts.KnownHostsPath)
+	if err != nil {
+		return err
+	}
+
 	log.Infof("proxy total len: %v", len(params))
 
 	// Initialize all clients up front so fatal local errors (e.g. missing key) fail fast.
 	clients := make([]*gssh.TunnelClient, len(params))
 	for i, cmd := range params {
-		tc, err := gssh.NewTunnelClient(cmd.LocalAddr, cmd.ServerAddr, cmd.SSHExtraCmd)
+		tc, err := gssh.NewTunnelClient(cmd.LocalAddr, cmd.ServerAddr, cmd.SSHExtraCmd, gssh.WithHostKeyCallback(hostKeyCB))
 		if err != nil {
 			return fmt.Errorf("new ssh tunnel client error: %w", err)
 		}

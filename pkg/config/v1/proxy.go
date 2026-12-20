@@ -302,10 +302,11 @@ type NewProxy struct {
 	// tcpmux
 	Multiplexer string `flag:"mux"`
 
-	// RouteByHTTPUser, Metas, and Headers are not supported via frps ssh tunnel CLI flags; kept for warning only.
+	// RouteByHTTPUser and Headers are not supported via frps ssh tunnel CLI flags; kept for warning only.
 	RouteByHTTPUser string
-	Metas           map[string]string
 	Headers         map[string]string
+	// Metas is serialized explicitly as --metadatas k1=v1,k2=v2 in pkg/config/parse.go.
+	Metas map[string]string
 }
 
 func validateProxyBaseConfigForClient(c *ProxyBaseConfig) error {

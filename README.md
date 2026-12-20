@@ -22,7 +22,7 @@ Users decide whether to use the native ssh version or the standalone version. Pl
 
 
 ## 2. Prepare the frpc toml file
-Note: This project only supports the toml file format. Only `token` authentication is supported (`oidc`, `visitors`, `metadatas`, `requestHeaders`, and `routeByHTTPUser` are not supported in SSH tunnel mode), and proxy/auth values such as proxy name, user, and token must not contain whitespace.
+Note: This project only supports the toml file format. Only `token` authentication is supported (`oidc`, `visitors`, `requestHeaders`, and `routeByHTTPUser` are not supported in SSH tunnel mode; `clientID` and proxy-level `metadatas` are supported), and proxy/auth values such as proxy name, user, and token must not contain whitespace.
 After decompressing the package, there will be a minimal usage configuration. For a full configuration, refer to this project's conf/frpc_full_example.toml.
 
 For example, the minimal configuration of frps is:
@@ -67,6 +67,55 @@ locations = ["/", "/pic"]
 or
 
 > ./tiny-frpc-ssh -c frpc.toml
+
+Optional SSH server host key verification:
+
+> ./tiny-frpc -c frpc.toml -ssh-host-key-fingerprint SHA256:<fingerprint>
+
+or
+
+> ./tiny-frpc -c frpc.toml -ssh-known-hosts /path/to/known_hosts
+> ./tiny-frpc-ssh -c frpc.toml -ssh-known-hosts /path/to/known_hosts
+
+## 4. Run as a Service
+
+### systemd (Linux)
+
+```ini
+[Unit]
+Description=tiny-frpc reverse proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tiny-frpc -c /etc/tiny-frpc/frpc.toml
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### OpenWrt (procd)
+
+Save as `/etc/init.d/tiny-frpc` (`chmod +x /etc/init.d/tiny-frpc`, then `/etc/init.d/tiny-frpc enable && /etc/init.d/tiny-frpc start`):
+
+```sh
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/bin/tiny-frpc -c /etc/tiny-frpc/frpc.toml
+    procd_set_param respawn
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+```
 
 For TCP service:
 
