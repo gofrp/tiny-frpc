@@ -52,7 +52,7 @@ func (c *ProxyBaseConfig) GetBaseConfig() *ProxyBaseConfig {
 }
 
 func (c *ProxyBaseConfig) Complete(namePrefix string) {
-	// 仅在名称非空时加前缀，避免空名称被填充后绕过校验
+	// Only add prefix when Name is non-empty so validation still catches empty names.
 	if c.Name != "" && namePrefix != "" {
 		c.Name = namePrefix + "." + c.Name
 	}
@@ -302,10 +302,10 @@ type NewProxy struct {
 	// tcpmux
 	Multiplexer string `flag:"mux"`
 
-	// routeByHTTPUser 对应 frp ssh 隧道的 --route-by-http-user 参数
+	// RouteByHTTPUser maps to --route-by-http-user in frp ssh tunnel gateway.
 	RouteByHTTPUser string `flag:"route-by-http-user"`
 
-	// SSH 隧道命令行暂不支持 metas/headers，保留字段仅用于解析告警
+	// Metas and Headers are not supported via ssh tunnel CLI flags; kept for warning only.
 	Metas   map[string]string
 	Headers map[string]string
 }
@@ -350,7 +350,7 @@ func ValidateProxyConfigurerForClient(c ProxyConfigurer) error {
 }
 
 func validateTCPProxyConfigForClient(c *TCPProxyConfig) error {
-	// remotePort 允许为 0（由 frps 随机分配），但不能超出合法端口范围
+	// remotePort 0 lets frps assign a random port; reject out-of-range ports.
 	return ValidatePort(c.RemotePort, "remotePort")
 }
 

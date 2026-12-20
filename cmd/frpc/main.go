@@ -94,7 +94,7 @@ func setupSignalHandler(run model.Runner) {
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		v := <-ch
-		// 收到首个退出信号后恢复默认处理，避免二次 Ctrl+C 被丢弃无法强退
+		// Reset signal handlers so a second SIGINT/SIGTERM forces immediate exit.
 		signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 		log.Infof("get signal term: %v, gracefully shutdown", v)
 		_ = run.Close()

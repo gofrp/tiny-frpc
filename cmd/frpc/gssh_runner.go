@@ -74,7 +74,7 @@ func (gr *GoSSHRun) Run() error {
 
 	log.Infof("proxy total len: %v", len(params))
 
-	// 启动前先初始化客户端，私钥缺失等本地致命错误直接快速失败
+	// Initialize all clients up front so fatal local errors (e.g. missing key) fail fast.
 	clients := make([]*gssh.TunnelClient, len(params))
 	for i, cmd := range params {
 		tc, err := gssh.NewTunnelClient(cmd.LocalAddr, cmd.ServerAddr, cmd.SSHExtraCmd)
@@ -84,7 +84,7 @@ func (gr *GoSSHRun) Run() error {
 		clients[i] = tc
 	}
 
-	// 持锁校验 ctx 状态并注册客户端，避免与 Close 并发竞争导致无法退出
+	// Register clients under lock after checking ctx to avoid racing with Close.
 	gr.mu.Lock()
 	if gr.ctx.Err() != nil {
 		gr.mu.Unlock()
@@ -109,7 +109,7 @@ func (gr *GoSSHRun) Run() error {
 			maskedCmd := util.MaskSensitiveCmd(cmd.SSHExtraCmd)
 			backoff := util.NewBackoff(util.DefaultBackoffInitial, util.DefaultBackoffMax)
 
-			// 断线指数退避重连，收到关闭上下文信号后立即退出
+			// Reconnect with exponential backoff until shutdown context is canceled.
 			for gr.ctx.Err() == nil {
 				startTime := time.Now()
 				log.Infof("start to run local: %v, server: %v, cmd: %v", cmd.LocalAddr, cmd.ServerAddr, maskedCmd)
@@ -139,7 +139,7 @@ func (gr *GoSSHRun) Run() error {
 }
 
 func (gr *GoSSHRun) Close() error {
-	// 先取消上下文阻止后续启动或重连，再关闭所有活跃隧道
+	// Cancel context first to prevent reconnects, then close active tunnels.
 	gr.cancelFunc()
 
 	gr.mu.Lock()

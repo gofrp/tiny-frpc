@@ -78,7 +78,7 @@ func TestStartContextCanceledReturnsImmediately(t *testing.T) {
 	}
 	err := client.StartContext(ctx)
 	require.ErrorIs(t, err, context.Canceled)
-	// Close 在未建连时可安全幂等调用
+	// Close should be idempotent even when not connected.
 	client.Close()
 }
 

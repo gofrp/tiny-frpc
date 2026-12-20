@@ -59,7 +59,7 @@ type TunnelClient struct {
 	keepAliveTimeout  time.Duration
 }
 
-// loadDefaultPrivateKeyAuth 按常见私钥顺序依次加载默认 SSH 私钥
+// loadDefaultPrivateKeyAuth tries default SSH private keys in preference order.
 func loadDefaultPrivateKeyAuth() (ssh.AuthMethod, string, error) {
 	usr, err := user.Current()
 	if err != nil {
@@ -124,7 +124,7 @@ func (c *TunnelClient) Start() error {
 	return c.StartContext(context.Background())
 }
 
-// StartContext 建立一次 SSH 隧道并阻塞服务，支持上下文取消、心跳保活及异常退出时自动回收资源
+// StartContext opens an SSH tunnel and serves it until disconnected or ctx is canceled.
 func (c *TunnelClient) StartContext(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -136,7 +136,7 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	var bgWg sync.WaitGroup
 	var session *ssh.Session
 	defer func() {
-		// 先取消上下文，再关闭会话/监听/底层连接，最后等待后台协程全部退出
+		// Cancel context, close active resources, then wait for background goroutines.
 		connCancel()
 		c.clearCancel(seq)
 		if session != nil {
@@ -167,7 +167,7 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	c.sshConn = conn
 	c.mu.Unlock()
 
-	// 上下文取消时立即关闭活跃连接，解除 Listen/Session/Accept/KeepAlive 阻塞
+	// Close active connection immediately on cancellation to unblock Listen/Accept/KeepAlive.
 	stopConnClose := context.AfterFunc(connCtx, func() {
 		c.closeActiveConn()
 	})
@@ -201,7 +201,7 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 
 	log.Infof("session start cmd [%v] success", util.MaskSensitiveCmd(c.command))
 
-	// 监听远端 session 生命周期，若 frps 主动结束会话则立刻触发断开重连
+	// Watch remote session lifecycle so server-side closes trigger immediate reconnect.
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
@@ -216,7 +216,7 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 		}
 	}()
 
-	// 定期发送 SSH keepalive，及时感知 NAT 超时或半开断连
+	// Send periodic SSH keepalives to detect NAT timeouts and half-open connections.
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
@@ -226,7 +226,7 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	return c.serveListener(connCtx, l)
 }
 
-// dialSSH 支持超时与 context 取消的 TCP 建连及 SSH 握手
+// dialSSH performs TCP dialing and SSH handshake with timeout and context cancellation.
 func (c *TunnelClient) dialSSH(ctx context.Context, config *ssh.ClientConfig) (*ssh.Client, error) {
 	dialer := &net.Dialer{Timeout: c.dialTimeout}
 	rawConn, err := dialer.DialContext(ctx, "tcp", c.sshServer)
@@ -297,7 +297,7 @@ func (c *TunnelClient) keepAlive(ctx context.Context, conn *ssh.Client, cancel c
 			case <-timer.C:
 				log.Warnf("ssh keepalive timeout: %v", c.keepAliveTimeout)
 				cancel()
-				// cancel 会触发 AfterFunc 关闭连接，解除 SendRequest 阻塞
+				// Canceling closes the connection via AfterFunc and unblocks SendRequest.
 				<-reqDone
 				return
 			case <-ctx.Done():
@@ -330,7 +330,7 @@ func (c *TunnelClient) setCancel(cancel context.CancelFunc) uint64 {
 
 func (c *TunnelClient) clearCancel(seq uint64) {
 	c.mu.Lock()
-	// 仅清理本次 StartContext 注册的 cancel，避免误清后续重连的 cancel
+	// Only clear the cancel func registered by this StartContext call.
 	if c.connSeq == seq {
 		c.connCancel = nil
 	}
@@ -380,7 +380,7 @@ func (c *TunnelClient) handleConn(conn net.Conn) {
 	_, _ = util.Join(local, conn)
 }
 
-// cappedBuffer 有界缓冲区，用于安全收集远端 stderr 防止内存无限增长
+// cappedBuffer is a thread-safe bounded buffer for capturing remote stderr.
 type cappedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

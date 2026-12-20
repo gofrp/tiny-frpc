@@ -74,7 +74,7 @@ func (nr *NativeSSHRun) Run() error {
 		return errors.New("no proxies to run")
 	}
 
-	// 启动前检查系统 ssh 是否存在，避免缺失二进制时无意义空转重试
+	// Fail fast if ssh binary is missing instead of retrying indefinitely.
 	if _, err := exec.LookPath("ssh"); err != nil {
 		return fmt.Errorf("ssh binary not found: %w", err)
 	}
@@ -90,7 +90,7 @@ func (nr *NativeSSHRun) Run() error {
 			maskedCmd := strings.TrimSpace(param.Name + " " + strings.Join(util.MaskSensitiveArgs(param.Args), " "))
 			backoff := util.NewBackoff(util.DefaultBackoffInitial, util.DefaultBackoffMax)
 
-			// 断线指数退避重连，收到关闭上下文信号后立即退出
+			// Reconnect with exponential backoff until shutdown context is canceled.
 			for nr.ctx.Err() == nil {
 				startTime := time.Now()
 				log.Infof("start to run: %v", maskedCmd)
@@ -136,7 +136,7 @@ func (nr *NativeSSHRun) Run() error {
 }
 
 func (nr *NativeSSHRun) Close() error {
-	// 先取消上下文阻止后续启动或重连，再终止活跃子进程
+	// Cancel context first to stop new launches/reconnects, then terminate active processes.
 	nr.cancelFunc()
 
 	nr.mu.Lock()

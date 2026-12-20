@@ -25,22 +25,22 @@ import (
 )
 
 const (
-	// 默认重连初始退避时长
+	// DefaultBackoffInitial is the initial reconnect backoff duration.
 	DefaultBackoffInitial = time.Second
-	// 默认重连最大退避时长
+	// DefaultBackoffMax is the maximum reconnect backoff duration.
 	DefaultBackoffMax = 30 * time.Second
-	// 连接稳定运行超过该时长后重置退避
+	// DefaultBackoffResetDuration resets backoff after a tunnel stays up this long.
 	DefaultBackoffResetDuration = 10 * time.Second
 )
 
-// sensitiveJSONKeys 日志打印时需要脱敏的配置字段
+// sensitiveJSONKeys lists config JSON fields redacted in logs.
 var sensitiveJSONKeys = map[string]struct{}{
 	"token":        {},
 	"httpPassword": {},
 	"secretKey":    {},
 }
 
-// sensitiveCmdFlags 命令行日志中需要脱敏的参数名
+// sensitiveCmdFlags lists CLI flags whose values are redacted in logs.
 var sensitiveCmdFlags = map[string]struct{}{
 	"--token":    {},
 	"--http-pwd": {},
@@ -55,7 +55,7 @@ func JSONEncode(args interface{}) string {
 	return string(buf)
 }
 
-// JSONEncodeMasked 将对象序列化为 JSON 并脱敏敏感字段，用于安全打印配置日志
+// JSONEncodeMasked marshals args to JSON with sensitive fields redacted for logging.
 func JSONEncodeMasked(args interface{}) string {
 	buf, err := json.Marshal(args)
 	if err != nil {
@@ -97,7 +97,7 @@ func maskSensitiveValue(v interface{}) {
 	}
 }
 
-// MaskSensitiveCmd 脱敏单行命令字符串中的敏感参数值（支持单双引号及 --flag=value 形式）
+// MaskSensitiveCmd redacts sensitive flag values in a command string.
 func MaskSensitiveCmd(cmd string) string {
 	var b strings.Builder
 	b.Grow(len(cmd))
@@ -105,14 +105,14 @@ func MaskSensitiveCmd(cmd string) string {
 	maskNext := false
 	i := 0
 	for i < len(cmd) {
-		// 保留原始空白分隔符
+		// Preserve original whitespace separators.
 		if cmd[i] == ' ' || cmd[i] == '\t' || cmd[i] == '\n' || cmd[i] == '\r' {
 			b.WriteByte(cmd[i])
 			i++
 			continue
 		}
 
-		// 读取一个完整参数 token（兼容单引号、双引号和反斜杠转义）
+		// Read one full shell-like token, respecting quotes and backslash escapes.
 		start := i
 		inSingle := false
 		inDouble := false
@@ -176,7 +176,7 @@ func MaskSensitiveCmd(cmd string) string {
 	return b.String()
 }
 
-// MaskSensitiveArgs 脱敏参数切片中的敏感参数值，不修改原切片
+// MaskSensitiveArgs returns a copy of args with sensitive flag values redacted.
 func MaskSensitiveArgs(args []string) []string {
 	res := make([]string, len(args))
 	maskNext := false
@@ -195,7 +195,7 @@ func MaskSensitiveArgs(args []string) []string {
 			res[i] = masked
 			continue
 		}
-		// 兼容作为单个参数传入的远端完整命令字符串
+		// Handle an embedded remote command string passed as a single argument.
 		res[i] = MaskSensitiveCmd(arg)
 	}
 	return res
@@ -211,7 +211,7 @@ func maskInlineFlagToken(token string) (string, bool) {
 	return "", false
 }
 
-// Backoff 指数退避控制器，用于隧道断线重连
+// Backoff implements exponential backoff for tunnel reconnects.
 type Backoff struct {
 	initial time.Duration
 	max     time.Duration
@@ -232,7 +232,7 @@ func NewBackoff(initial, max time.Duration) *Backoff {
 	}
 }
 
-// Next 返回当前退避时长并将下一次退避翻倍（不超过上限）
+// Next returns the current backoff duration and doubles it up to max.
 func (b *Backoff) Next() time.Duration {
 	d := b.current
 	next := b.current * 2
@@ -243,12 +243,12 @@ func (b *Backoff) Next() time.Duration {
 	return d
 }
 
-// Reset 将退避时长重置为初始值
+// Reset restores the backoff duration to its initial value.
 func (b *Backoff) Reset() {
 	b.current = b.initial
 }
 
-// SleepWithContext 按指定时长休眠，若 ctx 取消则立即返回 false
+// SleepWithContext sleeps for d or returns false early if ctx is canceled.
 func SleepWithContext(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

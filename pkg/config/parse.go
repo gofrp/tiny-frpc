@@ -32,7 +32,7 @@ type GoSSHParam struct {
 	SSHExtraCmd string
 }
 
-// NativeSSHParam 描述 native ssh 可执行命令及参数列表，避免按空白二次拆词破坏参数
+// NativeSSHParam holds the native ssh executable name and argument slice.
 type NativeSSHParam struct {
 	Name string
 	Args []string
@@ -61,7 +61,7 @@ func ParseFRPCConfigToGoSSHParam(
 	return res, nil
 }
 
-// ParseFRPCConfigToSSHArgs 将 frpc 配置解析为安全的 native ssh 参数切片
+// ParseFRPCConfigToSSHArgs parses frpc config into native ssh argument slices.
 func ParseFRPCConfigToSSHArgs(
 	cfg *v1.ClientCommonConfig,
 	proxyCfgs []v1.ProxyConfigurer,
@@ -100,7 +100,7 @@ func ParseFRPCConfigToSSHCmd(
 }
 
 func genSSHArgs(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) NativeSSHParam {
-	// 启用 OpenSSH 保活与转发失败立即退出，便于外层重连循环接管恢复
+	// Enable OpenSSH keepalive and fail-on-forward-error so the reconnect loop can recover.
 	return NativeSSHParam{
 		Name: "ssh",
 		Args: []string{
@@ -173,7 +173,7 @@ func genAuthCmd(c v1.ClientCommonConfig) string {
 	return strings.Join(args, " ")
 }
 
-// quoteSSHArg 对含空白、引号、反斜杠或注释符的参数做 POSIX 单引号转义，保证对端 shlex 正确还原
+// quoteSSHArg single-quotes arguments containing whitespace or shlex-special characters.
 func quoteSSHArg(s string) string {
 	if s == "" {
 		return "''"

@@ -69,7 +69,7 @@ type AuthClientConfig struct {
 }
 
 func (c *AuthClientConfig) Complete() {
-	// 仅在未配置时默认使用 token，避免静默覆盖不支持的鉴权方式
+	// Default to token only when unset so unsupported auth methods fail validation.
 	c.Method = util.EmptyOr(c.Method, AuthMethodToken)
 }
 
@@ -121,7 +121,7 @@ func ValidateAllClientConfig(c *ClientCommonConfig, proxyCfgs []ProxyConfigurer,
 		}
 	}
 
-	// SSH 隧道模式暂不支持 visitor，显式报错避免静默忽略
+	// Visitors are not supported in ssh tunnel mode; fail explicitly instead of ignoring.
 	if len(visitorCfgs) > 0 {
 		return warnings, errors.New("visitors are not supported in ssh tunnel mode")
 	}

@@ -38,7 +38,7 @@ type CmdWrapper struct {
 	exited bool
 }
 
-// NewCmdWrapperWithArgs 使用参数切片构建子进程包装器，避免按空白拆词破坏含空格参数
+// NewCmdWrapperWithArgs creates a command wrapper with explicit args to avoid whitespace splitting.
 func NewCmdWrapperWithArgs(ctx context.Context, name string, args []string) *CmdWrapper {
 	if name == "" {
 		return &CmdWrapper{}
@@ -59,7 +59,7 @@ func NewCmdWrapper(ctx context.Context, command string) *CmdWrapper {
 	return NewCmdWrapperWithArgs(ctx, parts[0], parts[1:])
 }
 
-// ExecuteCommand 启动子进程、实时输出 stdout/stderr 并在管道完全读取后再等待进程退出
+// ExecuteCommand starts the process, drains stdout/stderr pipes, and waits for exit.
 func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
 	if cs.cmd == nil {
 		return errors.New("empty command")
@@ -100,7 +100,7 @@ func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
 		cs.readPipe(bufio.NewReader(stderrPipe))
 	}()
 
-	// 必须先等待管道读完再调用 Wait，避免提前关闭管道导致竞争或日志截断
+	// Drain pipes before Wait as required by os/exec to avoid races and truncated output.
 	pipeWg.Wait()
 
 	waitErr := cs.cmd.Wait()
@@ -118,7 +118,7 @@ func (cs *CmdWrapper) readPipe(pipe *bufio.Reader) {
 	for {
 		line, err := pipe.ReadString('\n')
 		if len(line) > 0 {
-			// 直接透传子进程原始输出，避免重复换行
+			// Print raw subprocess output directly without adding extra newlines.
 			fmt.Print(line)
 		}
 		if err != nil {

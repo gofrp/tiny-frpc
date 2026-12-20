@@ -89,7 +89,7 @@ func LoadConfigure(b []byte, c any, strict bool) error {
 	v1.DisallowUnknownFields = strict
 
 	var tomlObj interface{}
-	// 优先按 TOML 解析；若非 JSON 且 TOML 解析失败则返回错误而非 panic
+	// Parse as TOML first; return an error on invalid TOML unless the input is JSON.
 	if err := toml.Unmarshal(b, &tomlObj); err == nil {
 		if tomlObj == nil {
 			return nil
