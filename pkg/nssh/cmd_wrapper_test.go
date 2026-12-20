@@ -15,7 +15,6 @@
 package nssh
 
 import (
-	"bytes"
 	"context"
 	"testing"
 
@@ -24,12 +23,12 @@ import (
 
 func TestNewCmdWrapperWithArgsPreservesArgsAndMasksDisplay(t *testing.T) {
 	ctx := context.Background()
-	args := []string{"-p", "2200", "v0@127.0.0.1", "tcp --proxy-name 'my ssh' --token 'secret pass'"}
+	args := []string{"-p", "2200", "v0@127.0.0.1", "tcp --proxy-name john's --token secret#1"}
 
 	w := NewCmdWrapperWithArgs(ctx, "ssh", args)
 	require.NotNil(t, w.cmd)
 	require.Equal(t, append([]string{"ssh"}, args...), w.cmd.Args)
-	require.NotContains(t, w.command, "secret pass")
+	require.NotContains(t, w.command, "secret#1")
 	require.Contains(t, w.command, "--token ***")
 }
 
@@ -58,24 +57,4 @@ func TestCmdWrapperEmptyAndCanceled(t *testing.T) {
 		require.Nil(t, w.cmd.Stdout)
 		require.Nil(t, w.cmd.Stderr)
 	})
-}
-
-func TestTunnelOutputWriterDetectsSplitReadyMarkerOnce(t *testing.T) {
-	var dst bytes.Buffer
-	called := 0
-	w := &tunnelOutputWriter{
-		dst: &dst,
-		onEstablished: func() {
-			called++
-		},
-	}
-
-	_, err := w.Write([]byte("\nfrp (via "))
-	require.NoError(t, err)
-	require.Equal(t, 0, called)
-
-	_, err = w.Write([]byte("SSH) (Ctrl+C to quit)\nfrp (via SSH)\n"))
-	require.NoError(t, err)
-	require.Equal(t, 1, called)
-	require.Equal(t, "\nfrp (via SSH) (Ctrl+C to quit)\nfrp (via SSH)\n", dst.String())
 }

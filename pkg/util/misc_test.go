@@ -15,6 +15,7 @@
 package util
 
 import (
+	"bytes"
 	"context"
 	"reflect"
 	"strings"
@@ -235,9 +236,14 @@ func TestMaskSensitiveCmd(t *testing.T) {
 			want: "http --proxy-name web --http-user admin --http-pwd *** --token ***",
 		},
 		{
-			name: "quoted token with spaces and escaped quote",
-			in:   `tcp --proxy-name 'my ssh' --token 'my secret'\''123' --user alice`,
-			want: `tcp --proxy-name 'my ssh' --token *** --user alice`,
+			name: "literal unmatched quote and backslash do not bypass masking",
+			in:   `tcp --proxy-name john's --remote-port 6000 --token secret`,
+			want: `tcp --proxy-name john's --remote-port 6000 --token ***`,
+		},
+		{
+			name: "double quote and backslash in values",
+			in:   `http --proxy-name a"b --http-pwd p\w --token t'ok --user alice`,
+			want: `http --proxy-name a"b --http-pwd *** --token *** --user alice`,
 		},
 		{
 			name: "inline equals syntax",
@@ -259,14 +265,39 @@ func TestMaskSensitiveArgs(t *testing.T) {
 	args := []string{
 		"-p", "2200",
 		"v0@127.0.0.1",
-		"tcp --proxy-name ssh --token 'a b'",
+		"tcp --proxy-name john's --token secret#1",
 	}
 	got := MaskSensitiveArgs(args)
-	if args[3] != "tcp --proxy-name ssh --token 'a b'" {
+	if args[3] != "tcp --proxy-name john's --token secret#1" {
 		t.Fatalf("MaskSensitiveArgs() mutated original slice")
 	}
-	if got[3] != "tcp --proxy-name ssh --token ***" {
+	if got[3] != "tcp --proxy-name john's --token ***" {
 		t.Fatalf("MaskSensitiveArgs() got %q, want masked token", got[3])
+	}
+}
+
+func TestTunnelReadyWriterDetectsSplitReadyMarkerOnce(t *testing.T) {
+	var dst bytes.Buffer
+	called := 0
+	w := NewTunnelReadyWriter(&dst, func() {
+		called++
+	})
+
+	if _, err := w.Write([]byte("\nfrp (via ")); err != nil {
+		t.Fatalf("Write() unexpected error: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("onEstablished called prematurely: %d", called)
+	}
+
+	if _, err := w.Write([]byte("SSH) (Ctrl+C to quit)\nfrp (via SSH)\n")); err != nil {
+		t.Fatalf("Write() unexpected error: %v", err)
+	}
+	if called != 1 {
+		t.Fatalf("onEstablished called %d times, want 1", called)
+	}
+	if got, want := dst.String(), "\nfrp (via SSH) (Ctrl+C to quit)\nfrp (via SSH)\n"; got != want {
+		t.Fatalf("dst = %q, want %q", got, want)
 	}
 }
 

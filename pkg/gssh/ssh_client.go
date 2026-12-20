@@ -251,7 +251,12 @@ func (c *TunnelClient) StartContextWithNotify(ctx context.Context, onEstablished
 	}
 
 	outputBuf := &cappedBuffer{max: maxSessionStderrBytes}
-	session.Stdout = outputBuf
+	if onEstablished != nil {
+		// Trigger onEstablished only once frps writes its ready banner to stdout.
+		session.Stdout = util.NewTunnelReadyWriter(outputBuf, onEstablished)
+	} else {
+		session.Stdout = outputBuf
+	}
 	session.Stderr = outputBuf
 
 	if err = session.Start(c.command); err != nil {
@@ -259,9 +264,6 @@ func (c *TunnelClient) StartContextWithNotify(ctx context.Context, onEstablished
 	}
 
 	log.Infof("session start cmd [%v] success", util.MaskSensitiveCmd(c.command))
-	if onEstablished != nil {
-		onEstablished()
-	}
 
 	// Watch remote session lifecycle so server-side closes trigger immediate reconnect.
 	bgWg.Add(1)

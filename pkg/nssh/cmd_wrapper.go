@@ -17,7 +17,6 @@ package nssh
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -28,10 +27,7 @@ import (
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
-const (
-	defaultWaitDelay  = 3 * time.Second
-	tunnelReadyMarker = "frp (via SSH)"
-)
+const defaultWaitDelay = 3 * time.Second
 
 type CmdWrapper struct {
 	command string
@@ -87,10 +83,7 @@ func (cs *CmdWrapper) ExecuteCommandWithNotify(ctx context.Context, onEstablishe
 	cs.cmd.WaitDelay = defaultWaitDelay
 	cs.cmd.Stderr = os.Stderr
 	if onEstablished != nil {
-		cs.cmd.Stdout = &tunnelOutputWriter{
-			dst:           os.Stdout,
-			onEstablished: onEstablished,
-		}
+		cs.cmd.Stdout = util.NewTunnelReadyWriter(os.Stdout, onEstablished)
 	} else {
 		cs.cmd.Stdout = os.Stdout
 	}
@@ -124,45 +117,4 @@ func (cs *CmdWrapper) Close() {
 	if proc != nil {
 		_ = proc.Kill()
 	}
-}
-
-// tunnelOutputWriter forwards output to dst and fires onEstablished once frps prints the tunnel ready banner.
-type tunnelOutputWriter struct {
-	mu            sync.Mutex
-	dst           io.Writer
-	onEstablished func()
-	established   bool
-	tail          string
-}
-
-func (w *tunnelOutputWriter) Write(p []byte) (int, error) {
-	n, err := w.dst.Write(p)
-	if w.onEstablished != nil && len(p) > 0 {
-		w.observe(string(p))
-	}
-	return n, err
-}
-
-func (w *tunnelOutputWriter) observe(chunk string) {
-	w.mu.Lock()
-	if w.established {
-		w.mu.Unlock()
-		return
-	}
-	combined := w.tail + chunk
-	if strings.Contains(combined, tunnelReadyMarker) {
-		w.established = true
-		w.tail = ""
-		fn := w.onEstablished
-		w.mu.Unlock()
-		fn()
-		return
-	}
-	maxTail := len(tunnelReadyMarker) - 1
-	if len(combined) > maxTail {
-		w.tail = combined[len(combined)-maxTail:]
-	} else {
-		w.tail = combined
-	}
-	w.mu.Unlock()
 }

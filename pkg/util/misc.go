@@ -19,7 +19,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -31,6 +33,8 @@ const (
 	DefaultBackoffMax = 30 * time.Second
 	// DefaultBackoffResetDuration resets backoff after a tunnel stays up this long.
 	DefaultBackoffResetDuration = 10 * time.Second
+	// TunnelReadyMarker is the banner frps writes to SSH stdout once a proxy is running.
+	TunnelReadyMarker = "frp (via SSH)"
 )
 
 // sensitiveJSONKeys lists config JSON fields redacted in logs.
@@ -97,7 +101,7 @@ func maskSensitiveValue(v interface{}) {
 	}
 }
 
-// MaskSensitiveCmd redacts sensitive flag values in a command string.
+// MaskSensitiveCmd redacts sensitive flag values in a whitespace-delimited command string.
 func MaskSensitiveCmd(cmd string) string {
 	var b strings.Builder
 	b.Grow(len(cmd))
@@ -112,47 +116,9 @@ func MaskSensitiveCmd(cmd string) string {
 			continue
 		}
 
-		// Read one full shell-like token, respecting quotes and backslash escapes.
+		// frps splits SSH exec payloads on literal whitespace without shell unquoting.
 		start := i
-		inSingle := false
-		inDouble := false
-		for i < len(cmd) {
-			ch := cmd[i]
-			if inSingle {
-				if ch == '\'' {
-					inSingle = false
-				}
-				i++
-				continue
-			}
-			if inDouble {
-				if ch == '\\' && i+1 < len(cmd) {
-					i += 2
-					continue
-				}
-				if ch == '"' {
-					inDouble = false
-				}
-				i++
-				continue
-			}
-			if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-				break
-			}
-			if ch == '\'' {
-				inSingle = true
-				i++
-				continue
-			}
-			if ch == '"' {
-				inDouble = true
-				i++
-				continue
-			}
-			if ch == '\\' && i+1 < len(cmd) {
-				i += 2
-				continue
-			}
+		for i < len(cmd) && cmd[i] != ' ' && cmd[i] != '\t' && cmd[i] != '\n' && cmd[i] != '\r' {
 			i++
 		}
 
@@ -258,6 +224,58 @@ func SleepWithContext(ctx context.Context, d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// TunnelReadyWriter forwards writes to dst and fires onEstablished once frps emits TunnelReadyMarker.
+type TunnelReadyWriter struct {
+	mu            sync.Mutex
+	dst           io.Writer
+	onEstablished func()
+	established   bool
+	tail          string
+}
+
+func NewTunnelReadyWriter(dst io.Writer, onEstablished func()) *TunnelReadyWriter {
+	return &TunnelReadyWriter{
+		dst:           dst,
+		onEstablished: onEstablished,
+	}
+}
+
+func (w *TunnelReadyWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	var err error
+	if w.dst != nil {
+		n, err = w.dst.Write(p)
+	}
+	if w.onEstablished != nil && len(p) > 0 {
+		w.observe(string(p))
+	}
+	return n, err
+}
+
+func (w *TunnelReadyWriter) observe(chunk string) {
+	w.mu.Lock()
+	if w.established {
+		w.mu.Unlock()
+		return
+	}
+	combined := w.tail + chunk
+	if strings.Contains(combined, TunnelReadyMarker) {
+		w.established = true
+		w.tail = ""
+		fn := w.onEstablished
+		w.mu.Unlock()
+		fn()
+		return
+	}
+	maxTail := len(TunnelReadyMarker) - 1
+	if len(combined) > maxTail {
+		w.tail = combined[len(combined)-maxTail:]
+	} else {
+		w.tail = combined
+	}
+	w.mu.Unlock()
 }
 
 func EmptyOr[T comparable](v T, fallback T) T {
