@@ -39,6 +39,19 @@ func TestLoadConfigureInvalidTOMLReturnsError(t *testing.T) {
 		err := LoadConfigure([]byte("serverPort = [invalid toml"), &cfg, true)
 		require.Error(t, err)
 	})
+
+	t.Run("malformed JSON with trailing content rejected", func(t *testing.T) {
+		var c v1.ClientConfig
+		err := LoadConfigure([]byte(`{"serverPort":2200} garbage`), &c, true)
+		require.Error(t, err)
+	})
+
+	t.Run("valid JSON object accepted", func(t *testing.T) {
+		var c v1.ClientConfig
+		err := LoadConfigure([]byte(`{"serverPort":2200}`), &c, true)
+		require.NoError(t, err)
+		require.Equal(t, 2200, c.ServerPort)
+	})
 }
 
 func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {

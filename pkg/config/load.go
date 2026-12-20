@@ -89,7 +89,7 @@ func LoadConfigure(b []byte, c any, strict bool) error {
 	v1.DisallowUnknownFields = strict
 
 	var tomlObj interface{}
-	// Parse as TOML first; return an error on invalid TOML unless the input is JSON.
+	// Parse as TOML first; only fall back to JSON when the entire buffer is valid JSON.
 	if err := toml.Unmarshal(b, &tomlObj); err == nil {
 		if tomlObj == nil {
 			return nil
@@ -98,7 +98,7 @@ func LoadConfigure(b []byte, c any, strict bool) error {
 		if err != nil {
 			return err
 		}
-	} else if !util.IsJSONBuffer(b) {
+	} else if !util.IsJSONBuffer(b) || !json.Valid(b) {
 		return fmt.Errorf("unmarshal toml config error: %w", err)
 	}
 
