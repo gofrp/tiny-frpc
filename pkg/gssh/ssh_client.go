@@ -168,6 +168,11 @@ func (c *TunnelClient) Start() error {
 
 // StartContext opens an SSH tunnel and serves it until disconnected or ctx is canceled.
 func (c *TunnelClient) StartContext(ctx context.Context) error {
+	return c.StartContextWithNotify(ctx, nil)
+}
+
+// StartContextWithNotify opens an SSH tunnel and invokes onEstablished once the remote session starts.
+func (c *TunnelClient) StartContextWithNotify(ctx context.Context, onEstablished func()) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -176,15 +181,17 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	seq := c.setCancel(connCancel)
 
 	var bgWg sync.WaitGroup
+	var conn *ssh.Client
+	var l net.Listener
 	var session *ssh.Session
 	defer func() {
-		// Cancel context, close active resources, then wait for background goroutines.
+		// Cancel context and close underlying SSH conn before listener/session so half-open sockets cannot hang.
 		connCancel()
 		c.clearCancel(seq)
+		c.closeConn(conn, l)
 		if session != nil {
 			_ = session.Close()
 		}
-		c.closeActiveConn()
 		bgWg.Wait()
 	}()
 
@@ -195,7 +202,8 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 		Timeout:         c.dialTimeout,
 	}
 
-	conn, err := c.dialSSH(connCtx, config)
+	var err error
+	conn, err = c.dialSSH(connCtx, config)
 	if err != nil {
 		return err
 	}
@@ -204,18 +212,27 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	if connCtx.Err() != nil {
 		c.mu.Unlock()
 		_ = conn.Close()
+		conn = nil
 		return connCtx.Err()
 	}
 	c.sshConn = conn
 	c.mu.Unlock()
 
-	// Close active connection immediately on cancellation to unblock Listen/Accept/KeepAlive.
+	// Capture conn directly so a delayed cancellation callback cannot close a later reconnect.
+	thisConn := conn
 	stopConnClose := context.AfterFunc(connCtx, func() {
-		c.closeActiveConn()
+		_ = thisConn.Close()
 	})
 	defer stopConnClose()
 
-	l, err := conn.Listen("tcp", "0.0.0.0:80")
+	// Start keepalive watchdog immediately so blocking setup calls (Listen/NewSession/Start) are protected.
+	bgWg.Add(1)
+	go func() {
+		defer bgWg.Done()
+		c.keepAlive(connCtx, thisConn, connCancel)
+	}()
+
+	l, err = thisConn.Listen("tcp", "0.0.0.0:80")
 	if err != nil {
 		return err
 	}
@@ -223,25 +240,28 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 	c.mu.Lock()
 	if connCtx.Err() != nil {
 		c.mu.Unlock()
-		_ = l.Close()
 		return connCtx.Err()
 	}
 	c.ln = l
 	c.mu.Unlock()
 
-	session, err = conn.NewSession()
+	session, err = thisConn.NewSession()
 	if err != nil {
 		return err
 	}
 
-	stderrBuf := &cappedBuffer{max: maxSessionStderrBytes}
-	session.Stderr = stderrBuf
+	outputBuf := &cappedBuffer{max: maxSessionStderrBytes}
+	session.Stdout = outputBuf
+	session.Stderr = outputBuf
 
 	if err = session.Start(c.command); err != nil {
 		return err
 	}
 
 	log.Infof("session start cmd [%v] success", util.MaskSensitiveCmd(c.command))
+	if onEstablished != nil {
+		onEstablished()
+	}
 
 	// Watch remote session lifecycle so server-side closes trigger immediate reconnect.
 	bgWg.Add(1)
@@ -250,19 +270,12 @@ func (c *TunnelClient) StartContext(ctx context.Context) error {
 		waitErr := session.Wait()
 		if connCtx.Err() == nil {
 			if waitErr != nil {
-				log.Errorf("ssh session exited with error: %v, stderr: %v", waitErr, strings.TrimSpace(stderrBuf.String()))
+				log.Errorf("ssh session exited with error: %v, output: %v", waitErr, strings.TrimSpace(outputBuf.String()))
 			} else {
-				log.Warnf("ssh session closed by server")
+				log.Warnf("ssh session closed by server, output: %v", strings.TrimSpace(outputBuf.String()))
 			}
 			connCancel()
 		}
-	}()
-
-	// Send periodic SSH keepalives to detect NAT timeouts and half-open connections.
-	bgWg.Add(1)
-	go func() {
-		defer bgWg.Done()
-		c.keepAlive(connCtx, conn, connCancel)
 	}()
 
 	return c.serveListener(connCtx, l)
@@ -379,19 +392,39 @@ func (c *TunnelClient) clearCancel(seq uint64) {
 	c.mu.Unlock()
 }
 
-func (c *TunnelClient) closeActiveConn() {
+// closeConn closes conn before ln so tcpListener.Close cannot block on half-open sockets.
+func (c *TunnelClient) closeConn(conn *ssh.Client, ln net.Listener) {
 	c.mu.Lock()
-	ln := c.ln
-	sshConn := c.sshConn
-	c.ln = nil
-	c.sshConn = nil
+	if conn != nil && c.sshConn == conn {
+		c.sshConn = nil
+	}
+	if ln != nil && c.ln == ln {
+		c.ln = nil
+	}
 	c.mu.Unlock()
 
+	if conn != nil {
+		_ = conn.Close()
+	}
 	if ln != nil {
 		_ = ln.Close()
 	}
+}
+
+func (c *TunnelClient) closeActiveConn() {
+	c.mu.Lock()
+	sshConn := c.sshConn
+	ln := c.ln
+	c.sshConn = nil
+	c.ln = nil
+	c.mu.Unlock()
+
+	// Close underlying SSH connection before listener to avoid blocking on cancel-tcpip-forward.
 	if sshConn != nil {
 		_ = sshConn.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
 	}
 }
 

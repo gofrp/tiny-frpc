@@ -302,12 +302,10 @@ type NewProxy struct {
 	// tcpmux
 	Multiplexer string `flag:"mux"`
 
-	// RouteByHTTPUser maps to --route-by-http-user in frp ssh tunnel gateway.
-	RouteByHTTPUser string `flag:"route-by-http-user"`
-
-	// Metas and Headers are not supported via ssh tunnel CLI flags; kept for warning only.
-	Metas   map[string]string
-	Headers map[string]string
+	// RouteByHTTPUser, Metas, and Headers are not supported via frps ssh tunnel CLI flags; kept for warning only.
+	RouteByHTTPUser string
+	Metas           map[string]string
+	Headers         map[string]string
 }
 
 func validateProxyBaseConfigForClient(c *ProxyBaseConfig) error {

@@ -48,13 +48,13 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 		ServerPort: 2200,
 		Auth: v1.AuthClientConfig{
 			Method: v1.AuthMethodToken,
-			Token:  "my secret & #1",
+			Token:  "abc#123&x",
 		},
 	}
 
 	httpProxy := &v1.HTTPProxyConfig{
 		ProxyBaseConfig: v1.ProxyBaseConfig{
-			Name: "web 01",
+			Name: "web-01",
 			Type: string(v1.ProxyTypeHTTP),
 			Metadatas: map[string]string{
 				"k": "v",
@@ -78,15 +78,17 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sshParams, 1)
 	require.Equal(t, "ssh", sshParams[0].Name)
+	require.Contains(t, sshParams[0].Args, "ConnectTimeout=10")
 	require.Contains(t, sshParams[0].Args, "ServerAliveInterval=30")
 	require.Contains(t, sshParams[0].Args, "ExitOnForwardFailure=yes")
 	require.Contains(t, sshParams[0].Args, ":80:[::1]:8080")
 	require.Contains(t, sshParams[0].Args, "v0@::1")
 
 	remoteCmd := sshParams[0].Args[len(sshParams[0].Args)-1]
-	require.Contains(t, remoteCmd, "--proxy-name 'web 01'")
-	require.Contains(t, remoteCmd, "--route-by-http-user user1")
-	require.Contains(t, remoteCmd, "--token 'my secret & #1'")
+	require.Contains(t, remoteCmd, "--proxy-name web-01")
+	require.Contains(t, remoteCmd, "--token abc#123&x")
+	require.NotContains(t, remoteCmd, "'abc#123&x'")
+	require.NotContains(t, remoteCmd, "--route-by-http-user")
 	require.NotContains(t, remoteCmd, "--metas")
 	require.NotContains(t, remoteCmd, "--headers")
 	require.NotContains(t, remoteCmd, "map[")
@@ -97,6 +99,45 @@ func TestParseFRPCConfigToSSHArgsAndGoSSHParam(t *testing.T) {
 	require.Equal(t, "[::1]:8080", goParams[0].LocalAddr)
 	require.Equal(t, "[::1]:2200", goParams[0].ServerAddr)
 	require.Equal(t, remoteCmd, goParams[0].SSHExtraCmd)
+}
+
+func TestParseFRPCConfigRejectsWhitespaceInSSHArgs(t *testing.T) {
+	baseProxy := func(name string) []v1.ProxyConfigurer {
+		return []v1.ProxyConfigurer{
+			&v1.TCPProxyConfig{
+				ProxyBaseConfig: v1.ProxyBaseConfig{
+					Name: name,
+					Type: string(v1.ProxyTypeTCP),
+					ProxyBackend: v1.ProxyBackend{
+						LocalIP:   "127.0.0.1",
+						LocalPort: 22,
+					},
+				},
+				RemotePort: 6000,
+			},
+		}
+	}
+
+	t.Run("whitespace in token rejected", func(t *testing.T) {
+		common := &v1.ClientCommonConfig{
+			ServerAddr: "127.0.0.1",
+			ServerPort: 2200,
+			Auth:       v1.AuthClientConfig{Method: v1.AuthMethodToken, Token: "bad token"},
+		}
+		_, err := ParseFRPCConfigToGoSSHParam(common, baseProxy("ssh"), nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "auth.token")
+	})
+
+	t.Run("whitespace in proxy name rejected", func(t *testing.T) {
+		common := &v1.ClientCommonConfig{
+			ServerAddr: "127.0.0.1",
+			ServerPort: 2200,
+		}
+		_, err := ParseFRPCConfigToSSHArgs(common, baseProxy("my ssh"), nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "proxy-name")
+	})
 }
 
 type fakeUnsupportedProxy struct {

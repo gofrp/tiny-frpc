@@ -15,18 +15,22 @@
 package nssh
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
+)
+
+const (
+	defaultWaitDelay  = 3 * time.Second
+	tunnelReadyMarker = "frp (via SSH)"
 )
 
 type CmdWrapper struct {
@@ -59,20 +63,15 @@ func NewCmdWrapper(ctx context.Context, command string) *CmdWrapper {
 	return NewCmdWrapperWithArgs(ctx, parts[0], parts[1:])
 }
 
-// ExecuteCommand starts the process, drains stdout/stderr pipes, and waits for exit.
+// ExecuteCommand starts the process and waits for exit.
 func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
+	return cs.ExecuteCommandWithNotify(ctx, nil)
+}
+
+// ExecuteCommandWithNotify starts the process, forwards output with bounded pipe drain, and invokes onEstablished on tunnel ready.
+func (cs *CmdWrapper) ExecuteCommandWithNotify(ctx context.Context, onEstablished func()) error {
 	if cs.cmd == nil {
 		return errors.New("empty command")
-	}
-
-	stdoutPipe, err := cs.cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("create stdout pipe error: %w", err)
-	}
-
-	stderrPipe, err := cs.cmd.StderrPipe()
-	if err != nil {
-		return fmt.Errorf("create stderr pipe error: %w", err)
 	}
 
 	cs.mu.Lock()
@@ -83,25 +82,24 @@ func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
 		}
 		return context.Canceled
 	}
+
+	// Bound I/O pipe draining so a lingering ProxyCommand helper cannot block shutdown or reconnect.
+	cs.cmd.WaitDelay = defaultWaitDelay
+	cs.cmd.Stderr = os.Stderr
+	if onEstablished != nil {
+		cs.cmd.Stdout = &tunnelOutputWriter{
+			dst:           os.Stdout,
+			onEstablished: onEstablished,
+		}
+	} else {
+		cs.cmd.Stdout = os.Stdout
+	}
+
 	if err := cs.cmd.Start(); err != nil {
 		cs.mu.Unlock()
 		return err
 	}
 	cs.mu.Unlock()
-
-	var pipeWg sync.WaitGroup
-	pipeWg.Add(2)
-	go func() {
-		defer pipeWg.Done()
-		cs.readPipe(bufio.NewReader(stdoutPipe))
-	}()
-	go func() {
-		defer pipeWg.Done()
-		cs.readPipe(bufio.NewReader(stderrPipe))
-	}()
-
-	// Drain pipes before Wait as required by os/exec to avoid races and truncated output.
-	pipeWg.Wait()
 
 	waitErr := cs.cmd.Wait()
 	cs.mu.Lock()
@@ -112,22 +110,6 @@ func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
 		log.Errorf("run cmd: [%v] get error: %v", cs.command, waitErr)
 	}
 	return waitErr
-}
-
-func (cs *CmdWrapper) readPipe(pipe *bufio.Reader) {
-	for {
-		line, err := pipe.ReadString('\n')
-		if len(line) > 0 {
-			// Print raw subprocess output directly without adding extra newlines.
-			fmt.Print(line)
-		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrClosed) {
-				log.Errorf("read cmd output error: %v", err)
-			}
-			return
-		}
-	}
 }
 
 func (cs *CmdWrapper) Close() {
@@ -142,4 +124,45 @@ func (cs *CmdWrapper) Close() {
 	if proc != nil {
 		_ = proc.Kill()
 	}
+}
+
+// tunnelOutputWriter forwards output to dst and fires onEstablished once frps prints the tunnel ready banner.
+type tunnelOutputWriter struct {
+	mu            sync.Mutex
+	dst           io.Writer
+	onEstablished func()
+	established   bool
+	tail          string
+}
+
+func (w *tunnelOutputWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if w.onEstablished != nil && len(p) > 0 {
+		w.observe(string(p))
+	}
+	return n, err
+}
+
+func (w *tunnelOutputWriter) observe(chunk string) {
+	w.mu.Lock()
+	if w.established {
+		w.mu.Unlock()
+		return
+	}
+	combined := w.tail + chunk
+	if strings.Contains(combined, tunnelReadyMarker) {
+		w.established = true
+		w.tail = ""
+		fn := w.onEstablished
+		w.mu.Unlock()
+		fn()
+		return
+	}
+	maxTail := len(tunnelReadyMarker) - 1
+	if len(combined) > maxTail {
+		w.tail = combined[len(combined)-maxTail:]
+	} else {
+		w.tail = combined
+	}
+	w.mu.Unlock()
 }

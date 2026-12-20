@@ -48,10 +48,14 @@ func ParseFRPCConfigToGoSSHParam(
 	for _, pv := range proxyCfgs {
 		switch pv.GetProxyType() {
 		case v1.ProxyTypeTCP, v1.ProxyTypeHTTP, v1.ProxyTypeHTTPS, v1.ProxyTypeTCPMUX, v1.ProxyTypeSTCP:
+			extraCmd, err := genSSHExtraCmd(*cfg, pv)
+			if err != nil {
+				return nil, err
+			}
 			res = append(res, GoSSHParam{
 				LocalAddr:   pv.GetLocalServerAddr(),
 				ServerAddr:  net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort)),
-				SSHExtraCmd: genSSHExtraCmd(*cfg, pv),
+				SSHExtraCmd: extraCmd,
 			})
 		default:
 			return nil, fmt.Errorf("invalid proxy type: %s", pv.GetProxyType())
@@ -72,7 +76,11 @@ func ParseFRPCConfigToSSHArgs(
 	for _, pv := range proxyCfgs {
 		switch pv.GetProxyType() {
 		case v1.ProxyTypeTCP, v1.ProxyTypeHTTP, v1.ProxyTypeHTTPS, v1.ProxyTypeTCPMUX, v1.ProxyTypeSTCP:
-			res = append(res, genSSHArgs(*cfg, pv))
+			param, err := genSSHArgs(*cfg, pv)
+			if err != nil {
+				return nil, err
+			}
+			res = append(res, param)
 		default:
 			return nil, fmt.Errorf("invalid proxy type: %s", pv.GetProxyType())
 		}
@@ -99,39 +107,57 @@ func ParseFRPCConfigToSSHCmd(
 	return res, nil
 }
 
-func genSSHArgs(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) NativeSSHParam {
-	// Enable OpenSSH keepalive and fail-on-forward-error so the reconnect loop can recover.
+func genSSHArgs(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) (NativeSSHParam, error) {
+	if containsWhitespace(c.ServerAddr) {
+		return NativeSSHParam{}, fmt.Errorf("serverAddr must not contain whitespace: %q", c.ServerAddr)
+	}
+	extraCmd, err := genSSHExtraCmd(c, pc)
+	if err != nil {
+		return NativeSSHParam{}, err
+	}
+
+	// Enable OpenSSH connect timeout, keepalive, and fail-on-forward-error so the reconnect loop can recover.
 	return NativeSSHParam{
 		Name: "ssh",
 		Args: []string{
+			"-o", "ConnectTimeout=10",
 			"-o", "ServerAliveInterval=30",
 			"-o", "ServerAliveCountMax=3",
 			"-o", "ExitOnForwardFailure=yes",
 			"-p", strconv.Itoa(c.ServerPort),
 			"-R", fmt.Sprintf(":80:%s", pc.GetLocalServerAddr()),
 			fmt.Sprintf("v0@%s", c.ServerAddr),
-			genSSHExtraCmd(c, pc),
+			extraCmd,
 		},
-	}
+	}, nil
 }
 
-func genSSHExtraCmd(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) string {
+func genSSHExtraCmd(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) (string, error) {
+	proxyCmd, err := genProxyCmd(pc)
+	if err != nil {
+		return "", err
+	}
+	authCmd, err := genAuthCmd(c)
+	if err != nil {
+		return "", err
+	}
+
 	parts := make([]string, 0, 3)
 	parts = append(parts, genProxyTypeCmd(pc))
-	if proxyCmd := genProxyCmd(pc); proxyCmd != "" {
+	if proxyCmd != "" {
 		parts = append(parts, proxyCmd)
 	}
-	if authCmd := genAuthCmd(c); authCmd != "" {
+	if authCmd != "" {
 		parts = append(parts, authCmd)
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(parts, " "), nil
 }
 
 func genProxyTypeCmd(pc v1.ProxyConfigurer) string {
 	return string(pc.GetProxyType())
 }
 
-func genProxyCmd(pc v1.ProxyConfigurer) string {
+func genProxyCmd(pc v1.ProxyConfigurer) (string, error) {
 	np := v1.NewProxy{}
 	pc.MarshalToMsg(&np)
 
@@ -140,6 +166,9 @@ func genProxyCmd(pc v1.ProxyConfigurer) string {
 	}
 	if len(np.Headers) > 0 {
 		log.Warnf("proxy: %v, requestHeaders is not supported in ssh tunnel mode, ignored", np.ProxyName)
+	}
+	if np.RouteByHTTPUser != "" {
+		log.Warnf("proxy: %v, routeByHTTPUser is not supported in ssh tunnel mode, ignored", np.ProxyName)
 	}
 
 	args := make([]string, 0)
@@ -155,38 +184,35 @@ func genProxyCmd(pc v1.ProxyConfigurer) string {
 		if value.IsZero() {
 			continue
 		}
-		args = append(args, "--"+flagName, quoteSSHArg(fmt.Sprintf("%v", value.Interface())))
+		valStr := fmt.Sprintf("%v", value.Interface())
+		// frps splits the SSH exec payload on spaces without shell unquoting, so whitespace values cannot be represented.
+		if containsWhitespace(valStr) {
+			return "", fmt.Errorf("proxy %s: flag --%s value must not contain whitespace in ssh tunnel mode", np.ProxyName, flagName)
+		}
+		args = append(args, "--"+flagName, valStr)
 	}
 
-	return strings.Join(args, " ")
+	return strings.Join(args, " "), nil
 }
 
-func genAuthCmd(c v1.ClientCommonConfig) string {
+func genAuthCmd(c v1.ClientCommonConfig) (string, error) {
 	args := make([]string, 0, 4)
 
 	if c.User != "" {
-		args = append(args, "--user", quoteSSHArg(c.User))
+		if containsWhitespace(c.User) {
+			return "", fmt.Errorf("user must not contain whitespace in ssh tunnel mode")
+		}
+		args = append(args, "--user", c.User)
 	}
 	if c.Auth.Method != "" && c.Auth.Token != "" {
-		args = append(args, "--token", quoteSSHArg(c.Auth.Token))
+		if containsWhitespace(c.Auth.Token) {
+			return "", fmt.Errorf("auth.token must not contain whitespace in ssh tunnel mode")
+		}
+		args = append(args, "--token", c.Auth.Token)
 	}
-	return strings.Join(args, " ")
+	return strings.Join(args, " "), nil
 }
 
-// quoteSSHArg single-quotes arguments containing whitespace or shlex-special characters.
-func quoteSSHArg(s string) string {
-	if s == "" {
-		return "''"
-	}
-	needQuote := false
-	for _, r := range s {
-		if unicode.IsSpace(r) || r == '\'' || r == '"' || r == '\\' || r == '#' {
-			needQuote = true
-			break
-		}
-	}
-	if !needQuote {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+func containsWhitespace(s string) bool {
+	return strings.IndexFunc(s, unicode.IsSpace) >= 0
 }

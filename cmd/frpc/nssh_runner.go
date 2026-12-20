@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofrp/tiny-frpc/pkg/config"
@@ -92,7 +93,7 @@ func (nr *NativeSSHRun) Run() error {
 
 			// Reconnect with exponential backoff until shutdown context is canceled.
 			for nr.ctx.Err() == nil {
-				startTime := time.Now()
+				var establishedNano atomic.Int64
 				log.Infof("start to run: %v", maskedCmd)
 
 				cmdWrapper := nssh.NewCmdWrapperWithArgs(nr.ctx, param.Name, param.Args)
@@ -105,7 +106,9 @@ func (nr *NativeSSHRun) Run() error {
 				nr.cws[idx] = cmdWrapper
 				nr.mu.Unlock()
 
-				err := cmdWrapper.ExecuteCommand(nr.ctx)
+				err := cmdWrapper.ExecuteCommandWithNotify(nr.ctx, func() {
+					establishedNano.Store(time.Now().UnixNano())
+				})
 
 				nr.mu.Lock()
 				delete(nr.cws, idx)
@@ -115,7 +118,8 @@ func (nr *NativeSSHRun) Run() error {
 					return
 				}
 
-				if time.Since(startTime) >= util.DefaultBackoffResetDuration {
+				// Reset backoff only after frps confirmed the tunnel and it stayed healthy.
+				if ts := establishedNano.Load(); ts > 0 && time.Since(time.Unix(0, ts)) >= util.DefaultBackoffResetDuration {
 					backoff.Reset()
 				}
 				wait := backoff.Next()

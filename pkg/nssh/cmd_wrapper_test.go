@@ -15,6 +15,7 @@
 package nssh
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -54,5 +55,27 @@ func TestCmdWrapperEmptyAndCanceled(t *testing.T) {
 		w.Close()
 		err := w.ExecuteCommand(context.Background())
 		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, w.cmd.Stdout)
+		require.Nil(t, w.cmd.Stderr)
 	})
+}
+
+func TestTunnelOutputWriterDetectsSplitReadyMarkerOnce(t *testing.T) {
+	var dst bytes.Buffer
+	called := 0
+	w := &tunnelOutputWriter{
+		dst: &dst,
+		onEstablished: func() {
+			called++
+		},
+	}
+
+	_, err := w.Write([]byte("\nfrp (via "))
+	require.NoError(t, err)
+	require.Equal(t, 0, called)
+
+	_, err = w.Write([]byte("SSH) (Ctrl+C to quit)\nfrp (via SSH)\n"))
+	require.NoError(t, err)
+	require.Equal(t, 1, called)
+	require.Equal(t, "\nfrp (via SSH) (Ctrl+C to quit)\nfrp (via SSH)\n", dst.String())
 }
