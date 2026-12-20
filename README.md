@@ -77,6 +77,22 @@ or
 > ./tiny-frpc -c frpc.toml -ssh-known-hosts /path/to/known_hosts
 > ./tiny-frpc-ssh -c frpc.toml -ssh-known-hosts /path/to/known_hosts
 
+For TCP service:
+
+> nc -zv x.x.x.x 6000
+
+or
+
+> telnet x.x.x.x 6000
+
+You can test whether the intranet port has been successfully proxying to the public network. If it has, you can access the TCP service from the public network.
+
+For HTTP service:
+
+Assuming that the domain name 'test-tiny-frpc.frps.com' is resolved to the machine where frps resides, you can access the intranet's HTTP services through:
+
+> curl -v 'http://test-tiny-frpc.frps.com/'
+
 ## 4. Run as a Service
 
 ### systemd (Linux)
@@ -116,22 +132,6 @@ start_service() {
     procd_close_instance
 }
 ```
-
-For TCP service:
-
-> nc -zv x.x.x.x 6000
-
-or
-
-> telnet x.x.x.x 6000
-
-You can test whether the intranet port has been successfully proxying to the public network. If it has, you can access the TCP service from the public network.
-
-For HTTP service:
-
-Assuming that the domain name 'test-tiny-frpc.frps.com' is resolved to the machine where frps resides, you can access the intranet's HTTP services through:
-
-> curl -v 'http://test-tiny-frpc.frps.com/'
 
 
 

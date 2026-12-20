@@ -79,6 +79,24 @@ or
 > ./tiny-frpc -c frpc.toml -ssh-known-hosts /path/to/known_hosts
 > ./tiny-frpc-ssh -c frpc.toml -ssh-known-hosts /path/to/known_hosts
 
+TCP 服务：
+
+> nc -zv x.x.x.x 6000
+
+or
+
+> telnet x.x.x.x 6000
+
+可以测试内网端口是否已经成功代理到公网。如果通了，可以在公网访问 TCP 服务了。
+
+HTTP 服务：
+
+假设 test-tiny-frpc.frps.com 域名解析到 frps 所在的机器，则可以通过
+
+> curl -v 'http://test-tiny-frpc.frps.com/'
+
+访问到内网的 HTTP 服务。
+
 ## 4. 后台常驻运行
 
 ### systemd（Linux）
@@ -118,25 +136,6 @@ start_service() {
     procd_close_instance
 }
 ```
-
-
-TCP 服务：
-
-> nc -zv x.x.x.x 6000
-
-or
-
-> telnet x.x.x.x 6000
-
-可以测试内网端口是否已经成功代理到公网。如果通了，可以在公网访问 TCP 服务了。
-
-HTTP 服务：
-
-假设 test-tiny-frpc.frps.com 域名解析到 frps 所在的机器，则可以通过
-
-> curl -v 'http://test-tiny-frpc.frps.com/'
-
-访问到内网的 HTTP 服务。
 
 
 # 原理
