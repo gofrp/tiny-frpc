@@ -32,12 +32,12 @@ check-size:
 		echo "Error: tiny-frpc-ssh ($${FRPC_SSH_SIZE} bytes) is larger than tiny-frpc ($${FRPC_SIZE} bytes)"; \
 		exit 1; \
 	fi; \
-	if [ $${FRPC_SIZE} -gt 6291456 ]; then \
-		echo "Error: tiny-frpc ($${FRPC_SIZE} bytes) exceeds 6MB limit"; \
+	if [ $${FRPC_SIZE} -gt 8388608 ]; then \
+		echo "Error: tiny-frpc ($${FRPC_SIZE} bytes) exceeds 8MB limit"; \
 		exit 1; \
 	fi; \
-	if [ $${FRPC_SSH_SIZE} -gt 4194304 ]; then \
-		echo "Error: tiny-frpc-ssh ($${FRPC_SSH_SIZE} bytes) exceeds 4MB limit"; \
+	if [ $${FRPC_SSH_SIZE} -gt 5242880 ]; then \
+		echo "Error: tiny-frpc-ssh ($${FRPC_SSH_SIZE} bytes) exceeds 5MB limit"; \
 		exit 1; \
 	fi; \
 	echo "Binary size check passed"

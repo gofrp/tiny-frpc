@@ -158,9 +158,9 @@ tiny-frpc 是 frpc 的一个 slim 版本，功能是 frpc 的子集，提供最�
 
 frpc file size < 15MB
 
-tiny-frpc size < 6MB
+tiny-frpc size < 7MB
 
-tiny-frpc-ssh size < 4MB
+tiny-frpc-ssh size < 5MB
 
 
 # 说明

@@ -155,8 +155,8 @@ tiny-frpc is a slim version of frpc, offering a subset of frpc's features focuse
 tiny-frpc is suitable for resource-sensitive devices, such as micro-embedded systems.
 
 - **frpc File Size**: < 15MB
-- **tiny-frpc Size**: < 6MB
-- **tiny-frpc-ssh Size**: < 4MB
+- **tiny-frpc Size**: < 7MB
+- **tiny-frpc-ssh Size**: < 5MB
 
 
 # Disclaimer
