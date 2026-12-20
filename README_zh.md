@@ -1,5 +1,7 @@
 # tiny-frpc
 
+[English](README.md) | 中文
+
 # 简介
 
 frp 在 >= v0.53.0 版本已经支持 ssh tunnel 模式 [ssh tunnel gateway](https://github.com/fatedier/frp?tab=readme-ov-file#ssh-tunnel-gateway)。 用户可以通过标准的 ssh 协议来跟 frps 进行通信，完成反向代理。该模式可以不依赖于 frpc 二进制。
@@ -10,7 +12,7 @@ frp 在 >= v0.53.0 版本已经支持 ssh tunnel 模式 [ssh tunnel gateway](htt
 
 * native ssh 版本需要你本机已经有 ssh 程序，否则无法使用。 该二进制文件较小。
 
-* standalone 版本不依赖本机的 ssh 程序。该二进制文件较大。
+* standalone 版本不依赖本机的 ssh 程序，优先读取 `~/.ssh/` 下的密钥（`id_rsa`、`id_ed25519`、`id_ecdsa`），找不到时自动在内存中生成临时 `ed25519` 密钥，适合嵌入式或只读文件系统开箱即用。两个版本均内置断线指数退避重连与 SSH keepalive。
 
 
 # 使用
@@ -20,7 +22,7 @@ frp 在 >= v0.53.0 版本已经支持 ssh tunnel 模式 [ssh tunnel gateway](htt
 
 
 ## 2. 准备 frpc toml 文件
-注意：本项目只支持 toml 文件格式。
+注意：本项目只支持 toml 文件格式，仅支持 `token` 鉴权（SSH 隧道模式不支持 `oidc`、`visitors`、`metadatas`、`requestHeaders`、`routeByHTTPUser`），且代理名、用户名、token 等参数值不能包含空白字符。
 压缩包解压之后，里面有最简使用配置，完整配置参考本项目 conf/frpc_full_example.toml
 
 举个例子：
@@ -105,7 +107,7 @@ tiny-frpc 是 frpc 的一个 slim 版本，功能是 frpc 的子集，提供最�
 ## 适用场景
 对资源敏感型的设备，如微型嵌入式设备。
 
-frpc fize size < 15MB
+frpc file size < 15MB
 
 tiny-frpc size < 6MB
 
