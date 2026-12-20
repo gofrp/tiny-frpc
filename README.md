@@ -1,5 +1,7 @@
 # tiny-frpc
 
+English | [中文](README_zh.md)
+
 # Introduction
 
 As of version v0.53.0, frp has supported the ssh tunnel mode [ssh tunnel gateway](https://github.com/fatedier/frp?tab=readme-ov-file#ssh-tunnel-gateway). Users can communicate with frps using the standard ssh protocol to accomplish reverse proxying. This mode operates independently from the frpc binary.
@@ -10,7 +12,7 @@ We offer two binary programs: the native ssh version (tiny-frpc-ssh) and the sta
 
 * The native ssh version requires that your machine already has an ssh program installed; otherwise, it cannot be used. This binary file is smaller.
 
-* The standalone version does not rely on any ssh program on your local machine. Consequently, this binary file is larger.
+* The standalone version does not rely on any ssh program on your local machine. It prefers existing keys under `~/.ssh/` (`id_rsa`, `id_ed25519`, `id_ecdsa`) and falls back to an ephemeral in-memory `ed25519` key when none are available, so it works out of the box on embedded or read-only systems. Both versions support automatic exponential-backoff reconnect and SSH keepalive.
 
 
 # Usage
@@ -20,7 +22,7 @@ Users decide whether to use the native ssh version or the standalone version. Pl
 
 
 ## 2. Prepare the frpc toml file
-Note: This project only supports the toml file format.
+Note: This project only supports the toml file format. Only `token` authentication is supported (`oidc`, `visitors`, `metadatas`, `requestHeaders`, and `routeByHTTPUser` are not supported in SSH tunnel mode), and proxy/auth values such as proxy name, user, and token must not contain whitespace.
 After decompressing the package, there will be a minimal usage configuration. For a full configuration, refer to this project's conf/frpc_full_example.toml.
 
 For example, the minimal configuration of frps is:
