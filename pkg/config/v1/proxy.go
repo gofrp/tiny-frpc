@@ -52,7 +52,10 @@ func (c *ProxyBaseConfig) GetBaseConfig() *ProxyBaseConfig {
 }
 
 func (c *ProxyBaseConfig) Complete(namePrefix string) {
-	c.Name = util.Ternary(namePrefix == "", "", namePrefix+".") + c.Name
+	// Only add prefix when Name is non-empty so validation still catches empty names.
+	if c.Name != "" && namePrefix != "" {
+		c.Name = namePrefix + "." + c.Name
+	}
 	c.LocalIP = util.EmptyOr(c.LocalIP, "127.0.0.1")
 }
 
@@ -299,15 +302,18 @@ type NewProxy struct {
 	// tcpmux
 	Multiplexer string `flag:"mux"`
 
-	// TODO deprecated ?
-	Metas           map[string]string `flag:"metas"`
-	Headers         map[string]string `flag:"headers"`
+	// RouteByHTTPUser, Metas, and Headers are not supported via frps ssh tunnel CLI flags; kept for warning only.
 	RouteByHTTPUser string
+	Metas           map[string]string
+	Headers         map[string]string
 }
 
 func validateProxyBaseConfigForClient(c *ProxyBaseConfig) error {
 	if c.Name == "" {
 		return errors.New("name should not be empty")
+	}
+	if c.LocalPort <= 0 || c.LocalPort > 65535 {
+		return fmt.Errorf("localPort: port number %d must be in the range 1..65535", c.LocalPort)
 	}
 
 	return nil
@@ -342,7 +348,8 @@ func ValidateProxyConfigurerForClient(c ProxyConfigurer) error {
 }
 
 func validateTCPProxyConfigForClient(c *TCPProxyConfig) error {
-	return nil
+	// remotePort 0 lets frps assign a random port; reject out-of-range ports.
+	return ValidatePort(c.RemotePort, "remotePort")
 }
 
 func validateTCPMuxProxyConfigForClient(c *TCPMuxProxyConfig) error {

@@ -19,11 +19,18 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gofrp/tiny-frpc/pkg/config"
 	v1 "github.com/gofrp/tiny-frpc/pkg/config/v1"
 	"github.com/gofrp/tiny-frpc/pkg/nssh"
+	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
 
@@ -53,33 +60,76 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 		wg: new(sync.WaitGroup),
 		mu: &sync.RWMutex{},
 
-		cws:        make(map[int]*nssh.CmdWrapper, 0),
+		cws:        make(map[int]*nssh.CmdWrapper),
 		ctx:        ctx,
 		cancelFunc: cancelFunc,
 	}, nil
 }
 
 func (nr *NativeSSHRun) Run() error {
-	cmdParams := config.ParseFRPCConfigToSSHCmd(nr.commonCfg, nr.pxyCfg, nr.vCfg)
+	cmdParams, err := config.ParseFRPCConfigToSSHArgs(nr.commonCfg, nr.pxyCfg, nr.vCfg)
+	if err != nil {
+		return err
+	}
+	if len(cmdParams) == 0 {
+		return errors.New("no proxies to run")
+	}
+
+	// Fail fast if ssh binary is missing instead of retrying indefinitely.
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return fmt.Errorf("ssh binary not found: %w", err)
+	}
 
 	log.Infof("proxy total len: %v", len(cmdParams))
 
-	for i, cmd := range cmdParams {
+	for i, param := range cmdParams {
 		nr.wg.Add(1)
 
-		go func(cmd string, idx int) {
+		go func(param config.NativeSSHParam, idx int) {
 			defer nr.wg.Done()
 
-			log.Infof("start to run: %v", cmd)
+			maskedCmd := strings.TrimSpace(param.Name + " " + strings.Join(util.MaskSensitiveArgs(param.Args), " "))
+			backoff := util.NewBackoff(util.DefaultBackoffInitial, util.DefaultBackoffMax)
 
-			cmdWrapper := nssh.NewCmdWrapper(nr.ctx, cmd)
+			// Reconnect with exponential backoff until shutdown context is canceled.
+			for nr.ctx.Err() == nil {
+				var establishedNano atomic.Int64
+				log.Infof("start to run: %v", maskedCmd)
 
-			nr.mu.Lock()
-			nr.cws[idx] = cmdWrapper
-			nr.mu.Unlock()
+				cmdWrapper := nssh.NewCmdWrapperWithArgs(nr.ctx, param.Name, param.Args)
 
-			cmdWrapper.ExecuteCommand(nr.ctx)
-		}(cmd, i)
+				nr.mu.Lock()
+				if nr.ctx.Err() != nil {
+					nr.mu.Unlock()
+					return
+				}
+				nr.cws[idx] = cmdWrapper
+				nr.mu.Unlock()
+
+				err := cmdWrapper.ExecuteCommandWithNotify(nr.ctx, func() {
+					establishedNano.Store(time.Now().UnixNano())
+				})
+
+				nr.mu.Lock()
+				delete(nr.cws, idx)
+				nr.mu.Unlock()
+
+				if nr.ctx.Err() != nil {
+					return
+				}
+
+				// Reset backoff only after frps confirmed the tunnel and it stayed healthy.
+				if ts := establishedNano.Load(); ts > 0 && time.Since(time.Unix(0, ts)) >= util.DefaultBackoffResetDuration {
+					backoff.Reset()
+				}
+				wait := backoff.Next()
+				log.Errorf("cmd: %v exited with error: %v, retry after: %v", maskedCmd, err, wait)
+
+				if !util.SleepWithContext(nr.ctx, wait) {
+					return
+				}
+			}
+		}(param, i)
 	}
 
 	nr.wg.Wait()
@@ -90,7 +140,8 @@ func (nr *NativeSSHRun) Run() error {
 }
 
 func (nr *NativeSSHRun) Close() error {
-	nr.cancelFunc() // Ensure all goroutines are signaled to stop
+	// Cancel context first to stop new launches/reconnects, then terminate active processes.
+	nr.cancelFunc()
 
 	nr.mu.Lock()
 	defer nr.mu.Unlock()

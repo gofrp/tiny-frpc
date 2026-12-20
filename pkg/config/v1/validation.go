@@ -28,8 +28,7 @@ var (
 	}
 
 	SupportedAuthMethods = []AuthMethod{
-		"token",
-		"oidc",
+		AuthMethodToken,
 	}
 )
 

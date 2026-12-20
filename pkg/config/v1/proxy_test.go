@@ -47,3 +47,104 @@ func TestUnmarshalTypedProxyConfig(t *testing.T) {
 	require.IsType(&TCPProxyConfig{}, proxyConfigs.Proxies[0].ProxyConfigurer)
 	require.IsType(&HTTPProxyConfig{}, proxyConfigs.Proxies[1].ProxyConfigurer)
 }
+
+func TestValidateAllClientConfig(t *testing.T) {
+	validCommon := func() *ClientCommonConfig {
+		c := &ClientCommonConfig{
+			ServerAddr: "127.0.0.1",
+			ServerPort: 2200,
+		}
+		c.Complete()
+		return c
+	}
+	validTCP := func() ProxyConfigurer {
+		p := &TCPProxyConfig{
+			ProxyBaseConfig: ProxyBaseConfig{
+				Name: "ssh",
+				Type: string(ProxyTypeTCP),
+				ProxyBackend: ProxyBackend{
+					LocalIP:   "127.0.0.1",
+					LocalPort: 22,
+				},
+			},
+			RemotePort: 6000,
+		}
+		p.Complete("")
+		return p
+	}
+
+	t.Run("valid config passes", func(t *testing.T) {
+		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{validTCP()}, nil)
+		require.NoError(t, err)
+	})
+
+	t.Run("oidc auth method is rejected instead of overwritten", func(t *testing.T) {
+		c := &ClientCommonConfig{
+			ServerAddr: "127.0.0.1",
+			ServerPort: 2200,
+			Auth:       AuthClientConfig{Method: "oidc"},
+		}
+		c.Complete()
+		require.Equal(t, AuthMethod("oidc"), c.Auth.Method)
+		_, err := ValidateAllClientConfig(c, []ProxyConfigurer{validTCP()}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid auth method")
+	})
+
+	t.Run("invalid serverPort rejected", func(t *testing.T) {
+		c := validCommon()
+		c.ServerPort = 70000
+		_, err := ValidateAllClientConfig(c, []ProxyConfigurer{validTCP()}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "serverPort")
+	})
+
+	t.Run("invalid localPort rejected", func(t *testing.T) {
+		p := validTCP().(*TCPProxyConfig)
+		p.LocalPort = 0
+		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "localPort")
+	})
+
+	t.Run("remotePort zero allowed but out-of-range rejected", func(t *testing.T) {
+		p := validTCP().(*TCPProxyConfig)
+		p.RemotePort = 0
+		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{p}, nil)
+		require.NoError(t, err)
+
+		p.RemotePort = 65536
+		_, err = ValidateAllClientConfig(validCommon(), []ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "remotePort")
+	})
+
+	t.Run("visitors rejected explicitly", func(t *testing.T) {
+		v := &STCPVisitorConfig{
+			VisitorBaseConfig: VisitorBaseConfig{
+				Name:       "stcp-visitor",
+				Type:       string(VisitorTypeSTCP),
+				ServerName: "secret_tcp",
+				BindPort:   6000,
+			},
+		}
+		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{validTCP()}, []VisitorConfigurer{v})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "visitors are not supported")
+	})
+
+	t.Run("empty proxies rejected", func(t *testing.T) {
+		_, err := ValidateAllClientConfig(validCommon(), nil, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "no proxies configured")
+	})
+
+	t.Run("empty proxy name with user prefix still rejected", func(t *testing.T) {
+		p := validTCP().(*TCPProxyConfig)
+		p.Name = ""
+		p.Complete("alice")
+		require.Empty(t, p.Name)
+		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{p}, nil)
+		require.Error(t, err)
+	})
+}

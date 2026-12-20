@@ -15,99 +15,106 @@
 package nssh
 
 import (
-	"bufio"
 	"context"
-	"fmt"
-	"io"
+	"errors"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
 )
+
+const defaultWaitDelay = 3 * time.Second
 
 type CmdWrapper struct {
 	command string
 	cmd     *exec.Cmd
 
-	outputCh chan string
-	errCh    chan error
+	mu     sync.Mutex
+	closed bool
+	exited bool
+}
+
+// NewCmdWrapperWithArgs creates a command wrapper with explicit args to avoid whitespace splitting.
+func NewCmdWrapperWithArgs(ctx context.Context, name string, args []string) *CmdWrapper {
+	if name == "" {
+		return &CmdWrapper{}
+	}
+	copiedArgs := append([]string(nil), args...)
+	display := strings.TrimSpace(name + " " + strings.Join(util.MaskSensitiveArgs(copiedArgs), " "))
+	return &CmdWrapper{
+		cmd:     exec.CommandContext(ctx, name, copiedArgs...),
+		command: display,
+	}
 }
 
 func NewCmdWrapper(ctx context.Context, command string) *CmdWrapper {
 	parts := strings.Fields(command)
-
-	wrapper := &CmdWrapper{
-		cmd:     exec.CommandContext(ctx, parts[0], parts[1:]...),
-		command: command,
-
-		outputCh: make(chan string),
-		errCh:    make(chan error, 1),
+	if len(parts) == 0 {
+		return &CmdWrapper{command: command}
 	}
-
-	return wrapper
+	return NewCmdWrapperWithArgs(ctx, parts[0], parts[1:])
 }
 
-func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) {
-	go func() {
-		for out := range cs.outputCh {
-			// do not use log, use standard print to better show output
-			fmt.Println(out)
-		}
-	}()
+// ExecuteCommand starts the process and waits for exit.
+func (cs *CmdWrapper) ExecuteCommand(ctx context.Context) error {
+	return cs.ExecuteCommandWithNotify(ctx, nil)
+}
 
-	go func() {
-		for err := range cs.errCh {
-			log.Errorf("run cmd: [%v] get error: %v", cs.command, err)
-		}
-	}()
-
-	stdoutPipe, err := cs.cmd.StdoutPipe()
-	if err != nil {
-		errCh := make(chan error, 1)
-		errCh <- err
-		close(errCh)
-		return
+// ExecuteCommandWithNotify starts the process, forwards output with bounded pipe drain, and invokes onEstablished on tunnel ready.
+func (cs *CmdWrapper) ExecuteCommandWithNotify(ctx context.Context, onEstablished func()) error {
+	if cs.cmd == nil {
+		return errors.New("empty command")
 	}
 
-	stderrPipe, err := cs.cmd.StderrPipe()
-	if err != nil {
-		errCh := make(chan error, 1)
-		errCh <- err
-		close(errCh)
-		return
+	cs.mu.Lock()
+	if cs.closed || ctx.Err() != nil {
+		cs.mu.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return context.Canceled
+	}
+
+	// Bound I/O pipe draining so a lingering ProxyCommand helper cannot block shutdown or reconnect.
+	cs.cmd.WaitDelay = defaultWaitDelay
+	cs.cmd.Stderr = os.Stderr
+	if onEstablished != nil {
+		cs.cmd.Stdout = util.NewTunnelReadyWriter(os.Stdout, onEstablished)
+	} else {
+		cs.cmd.Stdout = os.Stdout
 	}
 
 	if err := cs.cmd.Start(); err != nil {
-		cs.errCh <- err
-		return
+		cs.mu.Unlock()
+		return err
 	}
+	cs.mu.Unlock()
 
-	stdoutReader := bufio.NewReader(stdoutPipe)
-	stderrReader := bufio.NewReader(stderrPipe)
+	waitErr := cs.cmd.Wait()
+	cs.mu.Lock()
+	cs.exited = true
+	cs.mu.Unlock()
 
-	go cs.readPipe(stdoutReader, cs.outputCh)
-	go cs.readPipe(stderrReader, cs.outputCh)
-
-	if err := cs.cmd.Wait(); err != nil {
-		cs.errCh <- err
+	if waitErr != nil && ctx.Err() == nil {
+		log.Errorf("run cmd: [%v] get error: %v", cs.command, waitErr)
 	}
-}
-
-func (cs *CmdWrapper) readPipe(pipe *bufio.Reader, outputCh chan<- string) {
-	for {
-		line, err := pipe.ReadString('\n')
-		if err != nil {
-			if err != io.EOF {
-				outputCh <- fmt.Sprintf("Error: %s", err)
-			}
-			break
-		}
-		outputCh <- line
-	}
+	return waitErr
 }
 
 func (cs *CmdWrapper) Close() {
-	if cs.cmd != nil && cs.cmd.Process != nil {
-		cs.cmd.Process.Kill()
+	cs.mu.Lock()
+	cs.closed = true
+	var proc *os.Process
+	if cs.cmd != nil && !cs.exited {
+		proc = cs.cmd.Process
+	}
+	cs.mu.Unlock()
+
+	if proc != nil {
+		_ = proc.Kill()
 	}
 }

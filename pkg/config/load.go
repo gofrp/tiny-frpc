@@ -18,10 +18,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"os"
 	"path/filepath"
 	"strings"
+	"text/template"
 
 	toml "github.com/pelletier/go-toml/v2"
 
@@ -89,14 +89,17 @@ func LoadConfigure(b []byte, c any, strict bool) error {
 	v1.DisallowUnknownFields = strict
 
 	var tomlObj interface{}
-	// Try to unmarshal as TOML first; swallow errors from that (assume it's not valid TOML).
+	// Parse as TOML first; only fall back to JSON when the entire buffer is valid JSON.
 	if err := toml.Unmarshal(b, &tomlObj); err == nil {
+		if tomlObj == nil {
+			return nil
+		}
 		b, err = json.Marshal(&tomlObj)
 		if err != nil {
 			return err
 		}
-	} else {
-		panic(err)
+	} else if !util.IsJSONBuffer(b) || !json.Valid(b) {
+		return fmt.Errorf("unmarshal toml config error: %w", err)
 	}
 
 	// If the buffer smells like JSON (first non-whitespace character is '{'), unmarshal as JSON directly.
@@ -133,7 +136,7 @@ func LoadClientConfig(path string, strict bool) (
 		return nil, nil, nil, false, err
 	}
 
-	log.Infof("get all cfg: %v", util.JSONEncode(allCfg))
+	log.Infof("get all cfg: %v", util.JSONEncodeMasked(allCfg))
 
 	cliCfg = &allCfg.ClientCommonConfig
 	for _, c := range allCfg.Proxies {
