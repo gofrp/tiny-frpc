@@ -17,11 +17,12 @@ package gssh
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,7 +41,14 @@ const (
 	maxSessionStderrBytes    = 4096
 )
 
-var defaultPrivateKeyNames = []string{"id_rsa", "id_ed25519", "id_ecdsa"}
+var (
+	defaultPrivateKeyNames = []string{"id_rsa", "id_ed25519", "id_ecdsa"}
+	errNoDefaultPrivateKey = errors.New("no default ssh private key found")
+
+	defaultAuthOnce   sync.Once
+	defaultAuthMethod ssh.AuthMethod
+	defaultAuthErr    error
+)
 
 type TunnelClient struct {
 	localAddr string
@@ -59,13 +67,36 @@ type TunnelClient struct {
 	keepAliveTimeout  time.Duration
 }
 
-// loadDefaultPrivateKeyAuth tries default SSH private keys in preference order.
-func loadDefaultPrivateKeyAuth() (ssh.AuthMethod, string, error) {
-	usr, err := user.Current()
+// getDefaultAuthMethod resolves and caches the SSH auth method once per process.
+func getDefaultAuthMethod() (ssh.AuthMethod, error) {
+	defaultAuthOnce.Do(func() {
+		defaultAuthMethod, defaultAuthErr = loadOrCreateDefaultAuthMethod()
+	})
+	return defaultAuthMethod, defaultAuthErr
+}
+
+// loadOrCreateDefaultAuthMethod prefers local ~/.ssh keys and falls back to an ephemeral in-memory ed25519 key.
+func loadOrCreateDefaultAuthMethod() (ssh.AuthMethod, error) {
+	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get current user: %w", err)
+		log.Warnf("failed to get home directory: %v, using ephemeral in-memory ed25519 key", err)
+		return newEphemeralAuthMethod()
 	}
-	return loadPrivateKeyAuthFromDir(filepath.Join(usr.HomeDir, ".ssh"))
+	return resolveAuthMethodFromDir(filepath.Join(homeDir, ".ssh"))
+}
+
+func resolveAuthMethodFromDir(sshDir string) (ssh.AuthMethod, error) {
+	authMethod, privateKeyPath, err := loadPrivateKeyAuthFromDir(sshDir)
+	if err == nil {
+		log.Infof("get ssh private key file: [%v] to communicate with frps by ssh protocol", privateKeyPath)
+		return authMethod, nil
+	}
+	if errors.Is(err, errNoDefaultPrivateKey) {
+		log.Infof("no default ssh private key found in: [%v], using ephemeral in-memory ed25519 key", sshDir)
+	} else {
+		log.Warnf("failed to load local ssh private key: %v, falling back to ephemeral in-memory ed25519 key", err)
+	}
+	return newEphemeralAuthMethod()
 }
 
 func loadPrivateKeyAuthFromDir(sshDir string) (ssh.AuthMethod, string, error) {
@@ -82,9 +113,22 @@ func loadPrivateKeyAuthFromDir(sshDir string) (ssh.AuthMethod, string, error) {
 		errs = append(errs, fmt.Errorf("%s: %w", kPath, err))
 	}
 	if len(errs) > 0 {
-		return nil, "", fmt.Errorf("failed to load ssh private key: %w", errors.Join(errs...))
+		return nil, "", errors.Join(errs...)
 	}
-	return nil, "", fmt.Errorf("no default ssh private key found in %s (tried: %v)", sshDir, defaultPrivateKeyNames)
+	return nil, "", fmt.Errorf("%w in %s (tried: %v)", errNoDefaultPrivateKey, sshDir, defaultPrivateKeyNames)
+}
+
+// newEphemeralAuthMethod generates an in-memory ed25519 SSH auth method without writing to disk.
+func newEphemeralAuthMethod() (ssh.AuthMethod, error) {
+	_, privKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate ephemeral ed25519 key: %w", err)
+	}
+	signer, err := ssh.NewSignerFromKey(privKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create ephemeral ssh signer: %w", err)
+	}
+	return ssh.PublicKeys(signer), nil
 }
 
 func publicKeyAuthFunc(kPath string) (ssh.AuthMethod, error) {
@@ -102,12 +146,10 @@ func publicKeyAuthFunc(kPath string) (ssh.AuthMethod, error) {
 }
 
 func NewTunnelClient(localAddr string, sshServer string, command string) (*TunnelClient, error) {
-	authMethod, privateKeyPath, err := loadDefaultPrivateKeyAuth()
+	authMethod, err := getDefaultAuthMethod()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate auth method: %w", err)
 	}
-
-	log.Infof("get ssh private key file: [%v] to communicate with frps by ssh protocol", privateKeyPath)
 
 	return &TunnelClient{
 		localAddr:         localAddr,

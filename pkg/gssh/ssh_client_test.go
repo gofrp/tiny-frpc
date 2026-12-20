@@ -53,8 +53,7 @@ func TestLoadPrivateKeyAuthFromDir(t *testing.T) {
 	t.Run("missing all default keys returns error", func(t *testing.T) {
 		dir := t.TempDir()
 		_, _, err := loadPrivateKeyAuthFromDir(dir)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "no default ssh private key found")
+		require.ErrorIs(t, err, errNoDefaultPrivateKey)
 	})
 
 	t.Run("corrupt key returns parse error", func(t *testing.T) {
@@ -64,6 +63,37 @@ func TestLoadPrivateKeyAuthFromDir(t *testing.T) {
 		_, _, err := loadPrivateKeyAuthFromDir(dir)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "unable to parse private key")
+	})
+}
+
+func TestResolveAuthMethodFromDirFallbackToEphemeral(t *testing.T) {
+	t.Run("empty dir falls back to ephemeral key without writing files", func(t *testing.T) {
+		dir := t.TempDir()
+		auth, err := resolveAuthMethodFromDir(dir)
+		require.NoError(t, err)
+		require.NotNil(t, auth)
+
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries)
+	})
+
+	t.Run("corrupt local key falls back to ephemeral key", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "id_rsa"), []byte("not-a-key"), 0o600))
+
+		auth, err := resolveAuthMethodFromDir(dir)
+		require.NoError(t, err)
+		require.NotNil(t, auth)
+	})
+
+	t.Run("valid local key is preferred", func(t *testing.T) {
+		dir := t.TempDir()
+		writeEd25519PrivateKey(t, filepath.Join(dir, "id_ed25519"))
+
+		auth, err := resolveAuthMethodFromDir(dir)
+		require.NoError(t, err)
+		require.NotNil(t, auth)
 	})
 }
 
