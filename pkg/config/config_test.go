@@ -174,6 +174,47 @@ func TestParseFRPCConfigValidationEdgeCases(t *testing.T) {
 	})
 }
 
+func TestApplyKnownHostsMultipleCommands(t *testing.T) {
+	knownHosts := filepath.Join(t.TempDir(), "known_hosts")
+	require.NoError(t, os.WriteFile(knownHosts, nil, 0o600))
+
+	in := []NativeSSHParam{
+		{Name: "ssh", Args: []string{"-p", "2200", "first"}},
+		{Name: "ssh", Args: []string{"-p", "2201", "second"}},
+	}
+	out, err := ApplyKnownHosts(in, knownHosts)
+	require.NoError(t, err)
+	require.Equal(t, []NativeSSHParam{
+		{Name: "ssh", Args: []string{"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-p", "2200", "first"}},
+		{Name: "ssh", Args: []string{"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + knownHosts, "-p", "2201", "second"}},
+	}, out)
+	require.Equal(t, []NativeSSHParam{
+		{Name: "ssh", Args: []string{"-p", "2200", "first"}},
+		{Name: "ssh", Args: []string{"-p", "2201", "second"}},
+	}, in)
+
+	out[0].Args[4] = "changed"
+	require.Equal(t, "-p", in[0].Args[0])
+}
+
+func TestApplyKnownHostsRejectsUnsafePathCharacters(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		path string
+	}{
+		{name: "newline", path: "known\nhosts"},
+		{name: "carriage return", path: "known\rhosts"},
+		{name: "null", path: "known\x00hosts"},
+		{name: "quote", path: `known"hosts`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := ApplyKnownHosts([]NativeSSHParam{{Name: "ssh"}}, tt.path)
+			require.ErrorContains(t, err, "invalid ssh known_hosts path")
+			require.Nil(t, out)
+		})
+	}
+}
+
 func TestParseFRPCConfigRejectsWhitespaceInSSHArgs(t *testing.T) {
 	baseProxy := func(name string) []v1.ProxyConfigurer {
 		return []v1.ProxyConfigurer{
