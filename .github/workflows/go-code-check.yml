@@ -24,7 +24,14 @@ jobs:
         run: make
 
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags nssh ./...
 
       - name: Test
-        run: make test
+        run: |
+          make test
+          go test -race -tags nssh ./...
+
+      - name: Check Binary Size
+        run: make check-size

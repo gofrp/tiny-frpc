@@ -30,6 +30,12 @@ import (
 	"github.com/gofrp/tiny-frpc/pkg/util/version"
 )
 
+// SSHOptions holds optional CLI-level SSH security settings.
+type SSHOptions struct {
+	HostKeyFingerprint string
+	KnownHostsPath     string
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Errorf("tiny-frpc exit with error: %v", err)
@@ -38,7 +44,7 @@ func main() {
 }
 
 func run() error {
-	cfgFilePath, showVersion := parseArgs()
+	cfgFilePath, showVersion, sshOpts := parseArgs()
 
 	if showVersion {
 		fmt.Println(version.Full())
@@ -50,7 +56,7 @@ func run() error {
 		return fmt.Errorf("load frpc config error: %w", err)
 	}
 
-	runner, err := NewRunner(cfg, proxyCfgs, visitorCfgs)
+	runner, err := NewRunner(cfg, proxyCfgs, visitorCfgs, sshOpts)
 	if err != nil {
 		return fmt.Errorf("new runner error: %w", err)
 	}
@@ -67,9 +73,11 @@ func run() error {
 	return nil
 }
 
-func parseArgs() (cfgFilePath string, showVersion bool) {
+func parseArgs() (cfgFilePath string, showVersion bool, sshOpts SSHOptions) {
 	flag.StringVar(&cfgFilePath, "c", "frpc.toml", "path to the configuration file")
 	flag.BoolVar(&showVersion, "v", false, "version of tiny-frpc")
+	flag.StringVar(&sshOpts.HostKeyFingerprint, "ssh-host-key-fingerprint", "", "expected SSH server host key SHA256 fingerprint (standalone tiny-frpc only)")
+	flag.StringVar(&sshOpts.KnownHostsPath, "ssh-known-hosts", "", "path to OpenSSH known_hosts file for SSH server host key verification")
 	flag.Parse()
 	return
 }

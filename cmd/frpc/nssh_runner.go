@@ -38,6 +38,7 @@ type NativeSSHRun struct {
 	commonCfg *v1.ClientCommonConfig
 	pxyCfg    []v1.ProxyConfigurer
 	vCfg      []v1.VisitorConfigurer
+	sshOpts   SSHOptions
 
 	wg *sync.WaitGroup
 	mu *sync.RWMutex
@@ -47,7 +48,7 @@ type NativeSSHRun struct {
 	cancelFunc context.CancelFunc
 }
 
-func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vCfg []v1.VisitorConfigurer) (*NativeSSHRun, error) {
+func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vCfg []v1.VisitorConfigurer, sshOpts SSHOptions) (*NativeSSHRun, error) {
 	log.Infof("init native ssh runner")
 
 	ctx, cancelFunc := context.WithCancel(context.Background())
@@ -56,6 +57,7 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 		commonCfg: commonCfg,
 		pxyCfg:    pxyCfg,
 		vCfg:      vCfg,
+		sshOpts:   sshOpts,
 
 		wg: new(sync.WaitGroup),
 		mu: &sync.RWMutex{},
@@ -67,12 +69,21 @@ func NewRunner(commonCfg *v1.ClientCommonConfig, pxyCfg []v1.ProxyConfigurer, vC
 }
 
 func (nr *NativeSSHRun) Run() error {
+	if nr.sshOpts.HostKeyFingerprint != "" {
+		return errors.New("ssh-host-key-fingerprint is only supported in standalone tiny-frpc; use -ssh-known-hosts for tiny-frpc-ssh")
+	}
+
 	cmdParams, err := config.ParseFRPCConfigToSSHArgs(nr.commonCfg, nr.pxyCfg, nr.vCfg)
 	if err != nil {
 		return err
 	}
 	if len(cmdParams) == 0 {
 		return errors.New("no proxies to run")
+	}
+
+	cmdParams, err = config.ApplyKnownHosts(cmdParams, nr.sshOpts.KnownHostsPath)
+	if err != nil {
+		return err
 	}
 
 	// Fail fast if ssh binary is missing instead of retrying indefinitely.

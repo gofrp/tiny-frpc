@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/gofrp/tiny-frpc/pkg/util"
 	"github.com/gofrp/tiny-frpc/pkg/util/log"
@@ -62,9 +64,55 @@ type TunnelClient struct {
 	connSeq    uint64
 
 	authMethod        ssh.AuthMethod
+	hostKeyCallback   ssh.HostKeyCallback
+	dialFn            func(ctx context.Context, addr string) (net.Conn, error)
 	dialTimeout       time.Duration
 	keepAliveInterval time.Duration
 	keepAliveTimeout  time.Duration
+}
+
+// TunnelClientOption configures optional TunnelClient behavior.
+type TunnelClientOption func(*TunnelClient)
+
+// WithHostKeyCallback sets the SSH server host key verification callback.
+func WithHostKeyCallback(cb ssh.HostKeyCallback) TunnelClientOption {
+	return func(c *TunnelClient) {
+		c.hostKeyCallback = cb
+	}
+}
+
+// WithDialFunc overrides the transport dialer used to connect to sshServer.
+func WithDialFunc(fn func(ctx context.Context, addr string) (net.Conn, error)) TunnelClientOption {
+	return func(c *TunnelClient) {
+		c.dialFn = fn
+	}
+}
+
+// BuildHostKeyCallback constructs an SSH HostKeyCallback from either a SHA256 fingerprint or a known_hosts file.
+func BuildHostKeyCallback(fingerprint, knownHostsPath string) (ssh.HostKeyCallback, error) {
+	if fingerprint != "" && knownHostsPath != "" {
+		return nil, errors.New("specify only one of ssh-host-key-fingerprint or ssh-known-hosts")
+	}
+	if fingerprint != "" {
+		if !strings.HasPrefix(fingerprint, "SHA256:") || len(fingerprint) <= len("SHA256:") {
+			return nil, fmt.Errorf("invalid ssh host key fingerprint %q: expected SHA256:<hash>", fingerprint)
+		}
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got := ssh.FingerprintSHA256(key)
+			if subtle.ConstantTimeCompare([]byte(got), []byte(fingerprint)) != 1 {
+				return fmt.Errorf("ssh host key fingerprint mismatch: got %s, want %s", got, fingerprint)
+			}
+			return nil
+		}, nil
+	}
+	if knownHostsPath != "" {
+		cb, err := knownhosts.New(knownHostsPath)
+		if err != nil {
+			return nil, fmt.Errorf("load ssh known_hosts %s error: %w", knownHostsPath, err)
+		}
+		return cb, nil
+	}
+	return ssh.InsecureIgnoreHostKey(), nil
 }
 
 // getDefaultAuthMethod resolves and caches the SSH auth method once per process.
@@ -145,21 +193,28 @@ func publicKeyAuthFunc(kPath string) (ssh.AuthMethod, error) {
 	return ssh.PublicKeys(signer), nil
 }
 
-func NewTunnelClient(localAddr string, sshServer string, command string) (*TunnelClient, error) {
+func NewTunnelClient(localAddr string, sshServer string, command string, opts ...TunnelClientOption) (*TunnelClient, error) {
 	authMethod, err := getDefaultAuthMethod()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate auth method: %w", err)
 	}
 
-	return &TunnelClient{
+	client := &TunnelClient{
 		localAddr:         localAddr,
 		sshServer:         sshServer,
 		command:           command,
 		authMethod:        authMethod,
+		hostKeyCallback:   ssh.InsecureIgnoreHostKey(),
 		dialTimeout:       defaultDialTimeout,
 		keepAliveInterval: defaultKeepAliveInterval,
 		keepAliveTimeout:  defaultKeepAliveTimeout,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(client)
+		}
+	}
+	return client, nil
 }
 
 func (c *TunnelClient) Start() error {
@@ -195,10 +250,15 @@ func (c *TunnelClient) StartContextWithNotify(ctx context.Context, onEstablished
 		bgWg.Wait()
 	}()
 
+	hostKeyCB := c.hostKeyCallback
+	if hostKeyCB == nil {
+		hostKeyCB = ssh.InsecureIgnoreHostKey()
+	}
+
 	config := &ssh.ClientConfig{
 		User:            "v0",
 		Auth:            []ssh.AuthMethod{c.authMethod},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCB,
 		Timeout:         c.dialTimeout,
 	}
 
@@ -285,8 +345,16 @@ func (c *TunnelClient) StartContextWithNotify(ctx context.Context, onEstablished
 
 // dialSSH performs TCP dialing and SSH handshake with timeout and context cancellation.
 func (c *TunnelClient) dialSSH(ctx context.Context, config *ssh.ClientConfig) (*ssh.Client, error) {
-	dialer := &net.Dialer{Timeout: c.dialTimeout}
-	rawConn, err := dialer.DialContext(ctx, "tcp", c.sshServer)
+	var (
+		rawConn net.Conn
+		err     error
+	)
+	if c.dialFn != nil {
+		rawConn, err = c.dialFn(ctx, c.sshServer)
+	} else {
+		dialer := &net.Dialer{Timeout: c.dialTimeout}
+		rawConn, err = dialer.DialContext(ctx, "tcp", c.sshServer)
+	}
 	if err != nil {
 		return nil, err
 	}

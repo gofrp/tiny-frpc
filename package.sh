@@ -41,7 +41,7 @@ for os in $os_all; do
                     continue
                 fi
                 mkdir ${tiny_frpc_path}
-                mv ./tiny-frpc_${os}_${arch}.exe ${tiny_frpc_path}/frpc.exe
+                mv ./tiny-frpc_${os}_${arch}.exe ${tiny_frpc_path}/tiny-frpc.exe
                 mv ./tiny-frpc-ssh_${os}_${arch}.exe ${tiny_frpc_path}/tiny-frpc-ssh.exe
             else
                 if [ ! -f "./tiny-frpc_${suffix}" ]; then

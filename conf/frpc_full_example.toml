@@ -6,17 +6,19 @@
 
 # your proxy name will be changed to {user}.{user}.{proxy}
 user = "your_name"
+# optional unique client identifier sent via --client-id
+clientID = "your-client-id"
 
 # A literal address or host name for IPv6 must be enclosed
 # in square brackets, as in "[::1]:80", "[ipv6-host]:http" or "[ipv6-host%zone]:80"
 # For single serverAddr field, no need square brackets, like serverAddr = "::".
 serverAddr = "0.0.0.0"
 
-# this should be frps ssh tunnel gateway listern port
+# this should be frps ssh tunnel gateway listen port
 # more info https://github.com/fatedier/frp?tab=readme-ov-file#ssh-tunnel-gateway
 serverPort = 2200
 
-# method only be "token" value, it's hard code
+# only "token" method is supported in ssh tunnel mode
 auth.method = "token"
 # auth token
 auth.token = "12345678"
@@ -31,6 +33,8 @@ localIP = "127.0.0.1"
 localPort = 22
 # Remote port listen by frps
 remotePort = 6001
+# optional proxy-level metadata sent via --metadatas key=value
+metadatas = { env = "prod" }
 
 
 # Resolve your domain names to [serverAddr] so you can use http://web01.yourdomain.com to browse web01 and http://web02.yourdomain.com to browse web02
@@ -48,8 +52,6 @@ subdomain = "web01"
 customDomains = ["web01.yourdomain.com"]
 # locations is only available for http type
 locations = ["/", "/pic"]
-# route requests to this service if http basic auto user is abc
-# routeByHTTPUser = abc
 hostHeaderRewrite = "example.com"
 
 

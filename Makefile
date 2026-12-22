@@ -23,10 +23,29 @@ gssh:
 nssh:
 	env CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -tags nssh -o bin/tiny-frpc-ssh ./cmd/frpc
 
+check-size:
+	@echo "Checking binary sizes..."
+	@FRPC_SIZE=$$(wc -c < ./bin/tiny-frpc | tr -d ' '); \
+	FRPC_SSH_SIZE=$$(wc -c < ./bin/tiny-frpc-ssh | tr -d ' '); \
+	echo "tiny-frpc: $${FRPC_SIZE} bytes, tiny-frpc-ssh: $${FRPC_SSH_SIZE} bytes"; \
+	if [ $${FRPC_SSH_SIZE} -gt $${FRPC_SIZE} ]; then \
+		echo "Error: tiny-frpc-ssh ($${FRPC_SSH_SIZE} bytes) is larger than tiny-frpc ($${FRPC_SIZE} bytes)"; \
+		exit 1; \
+	fi; \
+	if [ $${FRPC_SIZE} -gt 8388608 ]; then \
+		echo "Error: tiny-frpc ($${FRPC_SIZE} bytes) exceeds 8MB limit"; \
+		exit 1; \
+	fi; \
+	if [ $${FRPC_SSH_SIZE} -gt 5242880 ]; then \
+		echo "Error: tiny-frpc-ssh ($${FRPC_SSH_SIZE} bytes) exceeds 5MB limit"; \
+		exit 1; \
+	fi; \
+	echo "Binary size check passed"
+
 test: gotest
 
 gotest:
-	go test -v --cover ./...
+	go test -race -v --cover ./...
 
 alltest: vet gotest
 	

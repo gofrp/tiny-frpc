@@ -17,7 +17,9 @@ package config
 import (
 	"fmt"
 	"net"
+	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -153,6 +155,40 @@ func genSSHExtraCmd(c v1.ClientCommonConfig, pc v1.ProxyConfigurer) (string, err
 	return strings.Join(parts, " "), nil
 }
 
+// ApplyKnownHosts prepends strict OpenSSH known_hosts verification options to each NativeSSHParam.
+func ApplyKnownHosts(params []NativeSSHParam, knownHostsPath string) ([]NativeSSHParam, error) {
+	if knownHostsPath == "" {
+		return params, nil
+	}
+	if strings.ContainsAny(knownHostsPath, "\r\n\x00\"") {
+		return nil, fmt.Errorf("invalid ssh known_hosts path: %q", knownHostsPath)
+	}
+	info, err := os.Stat(knownHostsPath)
+	if err != nil {
+		return nil, fmt.Errorf("ssh known_hosts file error: %w", err)
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("ssh known_hosts path is a directory: %s", knownHostsPath)
+	}
+
+	userKnownHostsOpt := "UserKnownHostsFile=" + knownHostsPath
+	if containsWhitespace(knownHostsPath) {
+		userKnownHostsOpt = fmt.Sprintf(`UserKnownHostsFile="%s"`, knownHostsPath)
+	}
+
+	res := make([]NativeSSHParam, len(params))
+	for i, p := range params {
+		args := make([]string, 0, len(p.Args)+4)
+		args = append(args, "-o", "StrictHostKeyChecking=yes", "-o", userKnownHostsOpt)
+		args = append(args, p.Args...)
+		res[i] = NativeSSHParam{
+			Name: p.Name,
+			Args: args,
+		}
+	}
+	return res, nil
+}
+
 func genProxyTypeCmd(pc v1.ProxyConfigurer) string {
 	return string(pc.GetProxyType())
 }
@@ -161,9 +197,6 @@ func genProxyCmd(pc v1.ProxyConfigurer) (string, error) {
 	np := v1.NewProxy{}
 	pc.MarshalToMsg(&np)
 
-	if len(np.Metas) > 0 {
-		log.Warnf("proxy: %v, metadatas is not supported in ssh tunnel mode, ignored", np.ProxyName)
-	}
 	if len(np.Headers) > 0 {
 		log.Warnf("proxy: %v, requestHeaders is not supported in ssh tunnel mode, ignored", np.ProxyName)
 	}
@@ -192,17 +225,53 @@ func genProxyCmd(pc v1.ProxyConfigurer) (string, error) {
 		args = append(args, "--"+flagName, valStr)
 	}
 
+	if len(np.Metas) > 0 {
+		metaArg, err := formatMetadatasFlag(np.ProxyName, np.Metas)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--metadatas", metaArg)
+	}
+
 	return strings.Join(args, " "), nil
 }
 
+// formatMetadatasFlag encodes proxy metadatas as sorted key=value pairs compatible with frps StringToString flags.
+func formatMetadatasFlag(proxyName string, metas map[string]string) (string, error) {
+	keys := make([]string, 0, len(metas))
+	for k := range metas {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		val := metas[k]
+		if k == "" || containsWhitespace(k) || strings.ContainsAny(k, ",=\"") {
+			return "", fmt.Errorf("proxy %s: metadata key %q contains unsupported characters in ssh tunnel mode", proxyName, k)
+		}
+		if containsWhitespace(val) || strings.ContainsAny(val, ",\"") {
+			return "", fmt.Errorf("proxy %s: metadata value for key %q contains unsupported characters in ssh tunnel mode", proxyName, k)
+		}
+		pairs = append(pairs, k+"="+val)
+	}
+	return strings.Join(pairs, ","), nil
+}
+
 func genAuthCmd(c v1.ClientCommonConfig) (string, error) {
-	args := make([]string, 0, 4)
+	args := make([]string, 0, 6)
 
 	if c.User != "" {
 		if containsWhitespace(c.User) {
 			return "", fmt.Errorf("user must not contain whitespace in ssh tunnel mode")
 		}
 		args = append(args, "--user", c.User)
+	}
+	if c.ClientID != "" {
+		if containsWhitespace(c.ClientID) {
+			return "", fmt.Errorf("clientID must not contain whitespace in ssh tunnel mode")
+		}
+		args = append(args, "--client-id", c.ClientID)
 	}
 	if c.Auth.Method != "" && c.Auth.Token != "" {
 		if containsWhitespace(c.Auth.Token) {
