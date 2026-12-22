@@ -1,3 +1,13 @@
+## v0.1.5 (2026-12-22)
+
+This release adds support for upstream `frps` SSH gateway flags (`clientID` and proxy `metadatas`), introduces optional SSH server host key verification, fixes cross-compilation and Windows packaging bugs, and upgrades the Go toolchain to 1.27.0.
+
+### Features & Improvements
+- **Upstream SSH Gateway Flags**: Added support for `clientID` (`--client-id`, single-proxy configs only to avoid duplicate online client conflicts on `frps`) and proxy-level `metadatas` (`--metadatas k1=v1,k2=v2`) with strict input validation.
+- **SSH Host Key Verification**: Added optional server host key checks via `-ssh-host-key-fingerprint` (standalone `tiny-frpc`) and `-ssh-known-hosts` (both `tiny-frpc` and `tiny-frpc-ssh`).
+- **Build & Packaging Fixes**: Fixed `Makefile.cross-compiles` so `GOARM=6` and `GOMIPS=softfloat` (`mips` / `mipsle`) are properly passed to `go build` with fail-fast error handling, and fixed the Windows standalone binary name in `package.sh` (`frpc.exe` -> `tiny-frpc.exe`).
+- **Testing, CI & Documentation**: Added in-memory (zero-socket) SSH lifecycle and host key verification tests, restored CI binary size checks (`make check-size`), upgraded Go to 1.27.0, and documented `systemd` / OpenWrt `procd` service templates.
+
 ## v0.1.4 (2026-12-20)
 
 This release significantly improves tunnel reliability, graceful shutdown, and configuration safety for both standalone (`tiny-frpc`) and native SSH (`tiny-frpc-ssh`) builds, and upgrades the Go toolchain to 1.24.
