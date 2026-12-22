@@ -133,6 +133,11 @@ func ValidateAllClientConfig(c *ClientCommonConfig, proxyCfgs []ProxyConfigurer,
 		return warnings, errors.New("no proxies configured")
 	}
 
+	// SSH 隧道模式每个代理对应一条独立连接，frps 要求在线 clientID 唯一，多代理时不允许配置 clientID。
+	if c != nil && c.ClientID != "" && len(proxyCfgs) > 1 {
+		return warnings, errors.New("clientID is only supported when a single proxy is configured in ssh tunnel mode")
+	}
+
 	for _, c := range proxyCfgs {
 		if err := ValidateProxyConfigurerForClient(c); err != nil {
 			return warnings, fmt.Errorf("proxy %s: %v", c.GetBaseConfig().Name, err)

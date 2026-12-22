@@ -147,4 +147,17 @@ func TestValidateAllClientConfig(t *testing.T) {
 		_, err := ValidateAllClientConfig(validCommon(), []ProxyConfigurer{p}, nil)
 		require.Error(t, err)
 	})
+
+	t.Run("clientID allowed for single proxy and rejected for multiple proxies", func(t *testing.T) {
+		c := validCommon()
+		c.ClientID = "edge-01"
+		_, err := ValidateAllClientConfig(c, []ProxyConfigurer{validTCP()}, nil)
+		require.NoError(t, err)
+
+		p2 := validTCP().(*TCPProxyConfig)
+		p2.Name = "ssh-2"
+		_, err = ValidateAllClientConfig(c, []ProxyConfigurer{validTCP(), p2}, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "clientID")
+	})
 }

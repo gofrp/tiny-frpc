@@ -6,8 +6,8 @@
 
 # your proxy name will be changed to {user}.{user}.{proxy}
 user = "your_name"
-# optional unique client identifier sent via --client-id
-clientID = "your-client-id"
+# optional unique client identifier sent via --client-id (only supported when a single proxy is configured)
+# clientID = "your-client-id"
 
 # A literal address or host name for IPv6 must be enclosed
 # in square brackets, as in "[::1]:80", "[ipv6-host]:http" or "[ipv6-host%zone]:80"

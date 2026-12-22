@@ -45,6 +45,10 @@ func ParseFRPCConfigToGoSSHParam(
 	proxyCfgs []v1.ProxyConfigurer,
 	visitorCfgs []v1.VisitorConfigurer,
 ) ([]GoSSHParam, error) {
+	if err := validateMultiProxyClientID(cfg, len(proxyCfgs)); err != nil {
+		return nil, err
+	}
+
 	res := make([]GoSSHParam, 0, len(proxyCfgs))
 
 	for _, pv := range proxyCfgs {
@@ -73,6 +77,10 @@ func ParseFRPCConfigToSSHArgs(
 	proxyCfgs []v1.ProxyConfigurer,
 	visitorCfgs []v1.VisitorConfigurer,
 ) ([]NativeSSHParam, error) {
+	if err := validateMultiProxyClientID(cfg, len(proxyCfgs)); err != nil {
+		return nil, err
+	}
+
 	res := make([]NativeSSHParam, 0, len(proxyCfgs))
 
 	for _, pv := range proxyCfgs {
@@ -280,6 +288,14 @@ func genAuthCmd(c v1.ClientCommonConfig) (string, error) {
 		args = append(args, "--token", c.Auth.Token)
 	}
 	return strings.Join(args, " "), nil
+}
+
+// validateMultiProxyClientID 拦截多代理复用同一个 clientID，避免 frps 拒绝重复在线客户端。
+func validateMultiProxyClientID(cfg *v1.ClientCommonConfig, proxyCount int) error {
+	if cfg != nil && cfg.ClientID != "" && proxyCount > 1 {
+		return fmt.Errorf("clientID is only supported when a single proxy is configured in ssh tunnel mode")
+	}
+	return nil
 }
 
 func containsWhitespace(s string) bool {
