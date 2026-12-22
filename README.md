@@ -22,7 +22,7 @@ Users decide whether to use the native ssh version or the standalone version. Pl
 
 
 ## 2. Prepare the frpc toml file
-Note: This project only supports the toml file format. Only `token` authentication is supported (`oidc`, `visitors`, `requestHeaders`, and `routeByHTTPUser` are not supported in SSH tunnel mode; `clientID` and proxy-level `metadatas` are supported), and proxy/auth values such as proxy name, user, and token must not contain whitespace.
+Note: This project only supports the toml file format. Only `token` authentication is supported (`oidc`, `visitors`, `requestHeaders`, and `routeByHTTPUser` are not supported in SSH tunnel mode; `clientID` is supported for single-proxy configs only, and proxy-level `metadatas` are supported), and proxy/auth values such as proxy name, user, and token must not contain whitespace.
 After decompressing the package, there will be a minimal usage configuration. For a full configuration, refer to this project's conf/frpc_full_example.toml.
 
 For example, the minimal configuration of frps is:

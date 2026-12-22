@@ -152,6 +152,37 @@ func TestParseFRPCConfigValidationEdgeCases(t *testing.T) {
 		require.Contains(t, err.Error(), "clientID")
 	})
 
+	t.Run("clientID with multiple proxies rejected", func(t *testing.T) {
+		common := &v1.ClientCommonConfig{ServerAddr: "127.0.0.1", ServerPort: 2200, ClientID: "edge-01"}
+		p1 := &v1.TCPProxyConfig{
+			ProxyBaseConfig: v1.ProxyBaseConfig{
+				Name:         "ssh-1",
+				Type:         string(v1.ProxyTypeTCP),
+				ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 22},
+			},
+		}
+		p2 := &v1.TCPProxyConfig{
+			ProxyBaseConfig: v1.ProxyBaseConfig{
+				Name:         "ssh-2",
+				Type:         string(v1.ProxyTypeTCP),
+				ProxyBackend: v1.ProxyBackend{LocalIP: "127.0.0.1", LocalPort: 2222},
+			},
+		}
+		proxies := []v1.ProxyConfigurer{p1, p2}
+
+		_, err := ParseFRPCConfigToGoSSHParam(common, proxies, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "clientID")
+
+		_, err = ParseFRPCConfigToSSHArgs(common, proxies, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "clientID")
+
+		_, err = ParseFRPCConfigToSSHCmd(common, proxies, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "clientID")
+	})
+
 	t.Run("ApplyKnownHosts prepends strict options and rejects invalid paths", func(t *testing.T) {
 		dir := t.TempDir()
 		khFile := filepath.Join(dir, "known hosts")

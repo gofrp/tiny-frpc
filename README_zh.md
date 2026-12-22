@@ -22,7 +22,7 @@ frp 在 >= v0.53.0 版本已经支持 ssh tunnel 模式 [ssh tunnel gateway](htt
 
 
 ## 2. 准备 frpc toml 文件
-注意：本项目只支持 toml 文件格式，仅支持 `token` 鉴权（SSH 隧道模式不支持 `oidc`、`visitors`、`requestHeaders`、`routeByHTTPUser`，支持 `clientID` 与代理级 `metadatas`），且代理名、用户名、token 等参数值不能包含空白字符。
+注意：本项目只支持 toml 文件格式，仅支持 `token` 鉴权（SSH 隧道模式不支持 `oidc`、`visitors`、`requestHeaders`、`routeByHTTPUser`，`clientID` 仅支持单代理配置，支持代理级 `metadatas`），且代理名、用户名、token 等参数值不能包含空白字符。
 压缩包解压之后，里面有最简使用配置，完整配置参考本项目 conf/frpc_full_example.toml
 
 举个例子：
